@@ -36,6 +36,7 @@ type fakeClient struct {
 	matchingRefs     []gh.GitRef
 	mqEntries        map[string][]gh.MergeQueueEntry
 	mqErr            error
+	mqErrByBranch    map[string]error
 	enqueueErr       error
 	disableAutoErr   error
 	enqueued         map[string]string // nodeID -> expectedHeadOID
@@ -106,6 +107,9 @@ func (f *fakeClient) ListCheckRunsForRef(_ context.Context, _, _, ref, _ string,
 	return f.checks[ref], nil
 }
 func (f *fakeClient) ListMergeQueueEntries(_ context.Context, _, _, branch string) ([]gh.MergeQueueEntry, error) {
+	if err := f.mqErrByBranch[branch]; err != nil {
+		return nil, err
+	}
 	if f.mqErr != nil {
 		return nil, f.mqErr
 	}
@@ -649,6 +653,34 @@ func TestMergeQueueSync(t *testing.T) {
 			Owner: "o", Repo: "r", OwnersAppID: 777, PRNumber: 1, SweepQueued: true,
 		}); err == nil {
 			t.Fatal("expected SweepQueued with PRNumber to fail")
+		}
+
+		// ErrNoMergeQueue on a literal branch is ignored unconditionally even when AutoMerge is false
+		fc.dequeued = nil
+		fc.mqErrByBranch = map[string]error{"no-queue": gh.ErrNoMergeQueue}
+		if _, err := Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", OwnersAppID: ownersApp.ID,
+			Branches:    []string{"main", "no-queue", "release-*", "!release-1.0"},
+			SweepQueued: true,
+		}); err != nil {
+			t.Fatalf("expected ErrNoMergeQueue branch to be skipped without error, got %v", err)
+		}
+		if len(fc.dequeued) != 2 || fc.dequeued[0] != "PR_1" || fc.dequeued[1] != "PR_2" {
+			t.Fatalf("expected PR_1 and PR_2 dequeued despite ErrNoMergeQueue branch, got %v", fc.dequeued)
+		}
+
+		// transient error on one branch is returned while still dequeuing other branches
+		fc.dequeued = nil
+		fc.mqErrByBranch = map[string]error{"broken": errors.New("boom")}
+		if _, err := Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", OwnersAppID: ownersApp.ID,
+			Branches:    []string{"broken", "main", "release-*", "!release-1.0"},
+			SweepQueued: true,
+		}); err == nil {
+			t.Fatal("expected joined error for failing branch")
+		}
+		if len(fc.dequeued) != 2 || fc.dequeued[0] != "PR_1" || fc.dequeued[1] != "PR_2" {
+			t.Fatalf("expected PR_1 and PR_2 dequeued despite failing branch, got %v", fc.dequeued)
 		}
 	})
 }

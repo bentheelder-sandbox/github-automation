@@ -193,8 +193,8 @@ jobs:
             "--since=${SINCE}"
 
   dequeue-queued:
-    needs: [list, sweep]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.list.result == 'success' && needs.list.outputs.repos != '[]' && needs.sweep.result != 'cancelled' }}
+    needs: list
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.list.result == 'success' && needs.list.outputs.repos != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

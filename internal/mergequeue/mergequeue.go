@@ -156,6 +156,7 @@ func Run(ctx context.Context, client Client, opts Options) ([]PRAction, error) {
 	var (
 		prNums          []int
 		prefetched      map[int]*gh.PullRequest
+		errs            []error
 		entriesByBranch = make(map[string]map[int]bool)
 	)
 	switch {
@@ -167,11 +168,12 @@ func Run(ctx context.Context, client Client, opts Options) ([]PRAction, error) {
 		for _, branch := range branches {
 			entries, err := client.ListMergeQueueEntries(ctx, opts.Owner, opts.Repo, branch)
 			if err != nil {
-				if opts.AutoMerge && errors.Is(err, gh.ErrNoMergeQueue) {
+				if errors.Is(err, gh.ErrNoMergeQueue) {
 					entriesByBranch[branch] = map[int]bool{}
 					continue
 				}
-				return nil, err
+				errs = append(errs, fmt.Errorf("failed to list merge queue entries for branch %q: %w", branch, err))
+				continue
 			}
 			m := make(map[int]bool, len(entries))
 			for _, e := range entries {
@@ -219,7 +221,6 @@ func Run(ctx context.Context, client Client, opts Options) ([]PRAction, error) {
 	}
 
 	var (
-		errs               []error
 		fetched            = make(map[int]*gh.PullRequest, len(prNums))
 		heldByHeadBase     = make(map[string]bool)
 		incompleteSiblings bool
