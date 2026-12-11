@@ -32,8 +32,8 @@ import (
 const (
 	DefaultCheckName     = "owners"
 	DefaultHoldLabel     = "DO NOT MERGE"
+	MergeQueueRefPrefix  = "heads/gh-readonly-queue/"
 	evaluatingTitle      = "Evaluating OWNERS"
-	mergeQueueRefPrefix  = "heads/gh-readonly-queue/"
 	sweepInProgressGrace = 10 * time.Minute
 	maxCheckSummaryBytes = 60000
 	summaryTruncSuffix   = "\n\n... (truncated)"
@@ -163,9 +163,12 @@ func runInternal(ctx context.Context, client Client, opts Options, skipUnchanged
 	if opts.nowFn != nil {
 		now = opts.nowFn
 	}
-	targetSHA := opts.HeadSHA
+	var targetSHA string
 	var inProgressID int64
 	markInProgress := func(sha string) error {
+		if sha != "" {
+			targetSHA = sha
+		}
 		if opts.DryRun || skipUnchanged || inProgressID != 0 || sha == "" {
 			return nil
 		}
@@ -173,7 +176,6 @@ func runInternal(ctx context.Context, client Client, opts Options, skipUnchanged
 		if opts.MergeGroupHead != "" {
 			initialStatus = "in_progress"
 		}
-		targetSHA = sha
 		cr, err := client.CreateCheckRun(ctx, opts.Owner, opts.Repo, gh.CheckRunRequest{
 			Name:      opts.CheckName,
 			HeadSHA:   sha,
@@ -205,10 +207,9 @@ func runInternal(ctx context.Context, client Client, opts Options, skipUnchanged
 	)
 	switch {
 	case opts.MergeGroupHead != "":
-		targetSHA = ""
 		res, err = runMergeGroupWithRetry(ctx, client, opts, markInProgress)
 	case opts.PRNumber > 0:
-		res, snapshots, targetSHA, err = runFromPR(ctx, client, opts, markInProgress)
+		res, snapshots, err = runFromPR(ctx, client, opts, markInProgress)
 	case opts.HeadSHA != "":
 		res, snapshots, err = runByHeadSHA(ctx, client, opts, opts.HeadSHA, nil, candidatePRNums, markInProgress)
 	default:
@@ -409,6 +410,9 @@ func isManagedBase(baseRef string, managedBases []string) bool {
 // RunSweep re-evaluates recently updated open PRs grouped by head SHA, skipping unchanged check runs.
 // Requires opts.OwnersAppID > 0 unless opts.DryRun is true.
 func RunSweep(ctx context.Context, client Client, opts Options, since time.Duration) ([]*Result, error) {
+	if since < 0 {
+		return nil, fmt.Errorf("since must be non-negative, got %s", since)
+	}
 	if !opts.DryRun && opts.OwnersAppID <= 0 {
 		return nil, fmt.Errorf("owners-app-id must be > 0 when sweep is enabled without dry-run")
 	}
@@ -472,37 +476,40 @@ func RunSweep(ctx context.Context, client Client, opts Options, since time.Durat
 	return results, errors.Join(errs...)
 }
 
-func runFromPR(ctx context.Context, client Client, opts Options, markInProgress func(string) error) (*Result, []*gh.PullRequest, string, error) {
+func runFromPR(ctx context.Context, client Client, opts Options, markInProgress func(string) error) (*Result, []*gh.PullRequest, error) {
 	pr, err := client.GetPullRequest(ctx, opts.Owner, opts.Repo, opts.PRNumber)
 	if err != nil {
-		return nil, nil, opts.HeadSHA, fmt.Errorf("failed to get PR #%d: %w", opts.PRNumber, err)
+		return nil, nil, fmt.Errorf("failed to get PR #%d: %w", opts.PRNumber, err)
 	}
 	if opts.HeadSHA != "" && !strings.EqualFold(pr.Head.SHA, opts.HeadSHA) {
 		return &Result{
 			TargetSHA:   opts.HeadSHA,
 			SkippedNoPR: true,
 			Title:       fmt.Sprintf("PR #%d head SHA moved from %s to %s", pr.Number, shortSHA(opts.HeadSHA), shortSHA(pr.Head.SHA)),
-		}, nil, "", nil
+		}, nil, nil
 	}
-	targetSHA := pr.Head.SHA
 	var seed *gh.PullRequest
 	if pr.State == "open" && isManagedBase(pr.Base.Ref, opts.ManagedBases) {
 		seed = pr
 	}
-	res, snapshots, err := runByHeadSHA(ctx, client, opts, targetSHA, seed, nil, markInProgress)
-	return res, snapshots, targetSHA, err
+	return runByHeadSHA(ctx, client, opts, pr.Head.SHA, seed, nil, markInProgress)
 }
 
 func isActiveMergeQueueHead(ctx context.Context, client Client, owner, repo, headSHA string) (bool, error) {
-	return isActiveMergeQueueHeadPrefix(ctx, client, owner, repo, mergeQueueRefPrefix, headSHA)
+	return isActiveMergeQueueHeadPrefix(ctx, client, owner, repo, MergeQueueRefPrefix, headSHA, false)
 }
 
-func isActiveMergeQueueHeadPrefix(ctx context.Context, client Client, owner, repo, prefix, headSHA string) (bool, error) {
+func isActiveMergeQueueHeadPrefix(ctx context.Context, client Client, owner, repo, prefix, headSHA string, singleSegment bool) (bool, error) {
 	refs, err := client.ListMatchingRefs(ctx, owner, repo, prefix)
 	if err != nil {
 		return false, err
 	}
+	wantPrefix := "refs/" + prefix
 	for _, ref := range refs {
+		rest, ok := strings.CutPrefix(ref.Ref, wantPrefix)
+		if !ok || rest == "" || (singleSegment && strings.Contains(rest, "/")) {
+			continue
+		}
 		if ref.Object.SHA != "" && strings.EqualFold(ref.Object.SHA, headSHA) {
 			return true, nil
 		}
@@ -631,7 +638,7 @@ func runMergeGroup(ctx context.Context, client Client, opts Options, baseBranch 
 	}
 	if !*confirmed {
 		if !hasMergeQueueEntry(entries, opts.MergeGroupHead) {
-			active, err := isActiveMergeQueueHeadPrefix(ctx, client, opts.Owner, opts.Repo, mergeQueueRefPrefix+baseBranch+"/", opts.MergeGroupHead)
+			active, err := isActiveMergeQueueHeadPrefix(ctx, client, opts.Owner, opts.Repo, MergeQueueRefPrefix+baseBranch+"/", opts.MergeGroupHead, true)
 			if err != nil {
 				return nil, "", false, err
 			}
