@@ -345,6 +345,18 @@ func matchesOrSupersedesLatest(runs []gh.CheckRun, checkName string, filterAppID
 		latest.Output.Summary == summary
 }
 
+// SplitBranchPatterns splits a comma-separated branch pattern list while preserving empty elements for validation.
+func SplitBranchPatterns(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	for i, p := range parts {
+		parts[i] = strings.TrimSpace(p)
+	}
+	return parts
+}
+
 // ValidateBranchPatterns checks branch patterns using path.Match syntax.
 // Entries starting with "!" exclude matching branches; "*" does not cross "/".
 func ValidateBranchPatterns(patterns []string) error {

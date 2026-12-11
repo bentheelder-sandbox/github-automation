@@ -33,6 +33,7 @@ import (
 	"github.com/agent-substrate/github-automation/internal/ownerscheck"
 	"github.com/agent-substrate/github-automation/internal/prgate"
 	"github.com/agent-substrate/github-automation/internal/retest"
+	"github.com/agent-substrate/github-automation/internal/runnerconfig"
 )
 
 func main() {
@@ -56,6 +57,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runOwnersCheck(ctx, args[1:], stdout, stderr)
 	case "merge-queue":
 		return runMergeQueue(ctx, args[1:], stdout, stderr)
+	case "runner-config":
+		return runRunnerConfig(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -72,7 +75,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  pr-gate       enforce ready-for-pr issue gate on a pull request")
 	fmt.Fprintln(w, "  retest        handle /retest and /ok-to-test slash commands on a PR comment")
 	fmt.Fprintln(w, "  owners-check  evaluate OWNERS approvals for a PR, head SHA, or merge group")
-	fmt.Fprintln(w, "  merge-queue   enqueue approved PRs, handle /enqueue comments, or dequeue held/unapproved PRs")
+	fmt.Fprintln(w, "  merge-queue    enqueue approved PRs, handle /enqueue comments, or dequeue held/unapproved PRs")
+	fmt.Fprintln(w, "  runner-config  validate repos.json and resolve automation-runner workflow inputs")
 }
 
 // eventPayload captures the subset of GitHub Actions webhook payloads we read from GITHUB_EVENT_PATH.
@@ -101,9 +105,6 @@ type eventPayload struct {
 	WorkflowRun *struct {
 		HeadSHA string `json:"head_sha"`
 	} `json:"workflow_run"`
-	CheckRun *struct {
-		HeadSHA string `json:"head_sha"`
-	} `json:"check_run"`
 	MergeGroup *struct {
 		BaseRef string `json:"base_ref"`
 		HeadSHA string `json:"head_sha"`
@@ -157,17 +158,6 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
-}
-
-func splitBranchPatterns(s string) []string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	for i, p := range parts {
-		parts[i] = strings.TrimSpace(p)
-	}
-	return parts
 }
 
 func newGitHubClient() (*gh.Client, error) {
@@ -376,7 +366,7 @@ func runOwnersCheck(ctx context.Context, args []string, stdout, stderr io.Writer
 		CheckName:      *checkName,
 		OwnersAppID:    *ownersAppID,
 		HoldLabel:      *holdLabel,
-		ManagedBases:   splitBranchPatterns(*branches),
+		ManagedBases:   ownerscheck.SplitBranchPatterns(*branches),
 		LocalOwnersDir: *localOwnersDir,
 		DryRun:         *dryRun,
 	}
@@ -530,8 +520,6 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 		switch {
 		case ev.PullRequest != nil && ev.PullRequest.Number > 0:
 			*prNum = ev.PullRequest.Number
-		case ev.CheckRun != nil && ev.CheckRun.HeadSHA != "":
-			*headSHA = ev.CheckRun.HeadSHA
 		case ev.WorkflowRun != nil && ev.WorkflowRun.HeadSHA != "":
 			*headSHA = ev.WorkflowRun.HeadSHA
 		}
@@ -561,7 +549,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 		PRNumber:      *prNum,
 		HeadSHA:       *headSHA,
 		DefaultBranch: *defaultBranch,
-		Branches:      splitBranchPatterns(*branches),
+		Branches:      ownerscheck.SplitBranchPatterns(*branches),
 		CheckName:     *checkName,
 		OwnersAppID:   *ownersAppID,
 		HoldLabel:     *holdLabel,
@@ -588,4 +576,104 @@ func commentMatchesIssue(issueURL, owner, repo string, prNum int) bool {
 	}
 	want := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), prNum)
 	return strings.EqualFold(u.EscapedPath(), want)
+}
+
+func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("runner-config requires a subcommand: validate, resolve, or list")
+	}
+	switch args[0] {
+	case "validate":
+		fs := flag.NewFlagSet("runner-config validate", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		_, err := runnerconfig.LoadFile(*file, *selfRepo)
+		return err
+	case "resolve":
+		fs := flag.NewFlagSet("runner-config resolve", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
+		mode := fs.String("mode", "", "dispatch mode")
+		repo := fs.String("repo", "", "target bare repository name")
+		headSHA := fs.String("head-sha", "", "pull request head SHA")
+		pr := fs.String("pr", "", "pull request number")
+		commentID := fs.String("comment-id", "", "issue comment ID")
+		baseRef := fs.String("base-ref", "", "merge_group base ref")
+		mgHead := fs.String("merge-group-head", "", "merge_group head SHA")
+		ghOutput := fs.String("github-output", "", "path to append GITHUB_OUTPUT lines (defaults to stdout)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		repos, err := runnerconfig.LoadFile(*file, *selfRepo)
+		if err != nil {
+			return err
+		}
+		resolved, err := runnerconfig.Resolve(repos, *selfRepo, runnerconfig.DispatchInput{
+			Mode:           *mode,
+			Repo:           *repo,
+			HeadSHA:        *headSHA,
+			PR:             *pr,
+			CommentID:      *commentID,
+			BaseRef:        *baseRef,
+			MergeGroupHead: *mgHead,
+		})
+		if err != nil {
+			return err
+		}
+		return writeOutputPairs(*ghOutput, stdout, resolved.OutputPairs())
+	case "list":
+		fs := flag.NewFlagSet("runner-config list", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
+		since := fs.String("since", "45m", "sweep lookback duration")
+		ghOutput := fs.String("github-output", "", "path to append GITHUB_OUTPUT lines (defaults to stdout)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		if err := runnerconfig.ValidateSince(*since); err != nil {
+			return fmt.Errorf("invalid since: %w", err)
+		}
+		repos, err := runnerconfig.LoadFile(*file, *selfRepo)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(runnerconfig.SortedRepos(repos))
+		if err != nil {
+			return err
+		}
+		return writeOutputPairs(*ghOutput, stdout, [][2]string{
+			{"repos", string(encoded)},
+			{"since", *since},
+		})
+	default:
+		return fmt.Errorf("unknown runner-config subcommand %q", args[0])
+	}
+}
+
+func writeOutputPairs(path string, stdout io.Writer, pairs [][2]string) error {
+	if path == "" {
+		return runnerconfig.WriteGitHubOutput(stdout, pairs)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open github-output %q: %w", path, err)
+	}
+	writeErr := runnerconfig.WriteGitHubOutput(f, pairs)
+	closeErr := f.Close()
+	return errors.Join(writeErr, closeErr)
 }

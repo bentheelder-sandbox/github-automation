@@ -194,16 +194,40 @@ func TestRecordedEventReplay(t *testing.T) {
 		}
 	})
 
-	t.Run("check_run merge-queue enqueue", func(t *testing.T) {
-		// Override mergeQueue query result to empty so PR #42 is not already queued.
-		ev := writeEvent("check_run.json", `{"check_run":{"head_sha":"forksha42"}}`)
+	t.Run("head-sha merge-queue reconcile", func(t *testing.T) {
 		var out, errBuf bytes.Buffer
-		if err := run(context.Background(), []string{"merge-queue", "--event-path=" + ev, "--owners-app-id=888"}, &out, &errBuf); err != nil {
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--head-sha=forksha42", "--owners-app-id=888"}, &out, &errBuf); err != nil {
 			t.Fatalf("merge-queue failed: %v", err)
 		}
 		// PR #42 is already in the mocked mergeQueue above so noop is expected cleanly
 		if !strings.Contains(out.String(), "already in merge queue") && !gotEnqueued {
 			t.Errorf("unexpected merge-queue output: %q", out.String())
+		}
+	})
+
+	t.Run("runner-config validate, resolve, and list", func(t *testing.T) {
+		cfgPath := writeEvent("repos.json", `{"test-repo":{"branches":"main,release-*,!release-1.0"}}`)
+		outFile := filepath.Join(t.TempDir(), "github_output")
+		var out, errBuf bytes.Buffer
+		if err := run(context.Background(), []string{"runner-config", "validate", "--file=" + cfgPath, "--self-repo=automation-runner"}, &out, &errBuf); err != nil {
+			t.Fatalf("validate failed: %v", err)
+		}
+		if err := run(context.Background(), []string{"runner-config", "resolve", "--file=" + cfgPath, "--self-repo=automation-runner", "--mode=reconcile", "--repo=test-repo", "--head-sha=" + strings.Repeat("b", 40), "--github-output=" + outFile}, &out, &errBuf); err != nil {
+			t.Fatalf("resolve failed: %v", err)
+		}
+		data, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "default_branch=main\n") || !strings.Contains(string(data), "merge_method=SQUASH\n") {
+			t.Fatalf("unexpected resolve output:\n%s", data)
+		}
+		out.Reset()
+		if err := run(context.Background(), []string{"runner-config", "list", "--file=" + cfgPath, "--self-repo=automation-runner", "--since=45m"}, &out, &errBuf); err != nil {
+			t.Fatalf("list failed: %v", err)
+		}
+		if out.String() != "repos=[\"test-repo\"]\nsince=45m\n" {
+			t.Fatalf("unexpected list output: %q", out.String())
 		}
 	})
 
