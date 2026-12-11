@@ -71,6 +71,17 @@ func TestParse(t *testing.T) {
 		{"slash repo", `{"o/r": {"branches": "main"}}`},
 		{"duplicate repo", `{"r": {"branches": "main"}, "r": {"branches": "main"}}`},
 		{"case-conflicting repo", `{"Repo": {"branches": "main"}, "repo": {"branches": "main"}}`},
+		{"duplicate inner key", `{"r": {"branches": "main", "branches": "release-*"}}`},
+		{"case-folded inner key", `{"r": {"Branches": "main"}}`},
+		{"shadowed case-folded inner key", `{"r": {"branches": "main", "BRANCHES": "release-*"}}`},
+		{"explicit null default_branch", `{"r": {"branches": "main", "default_branch": null}}`},
+		{"explicit null auto_merge", `{"r": {"branches": "main", "auto_merge": null}}`},
+		{"explicit null merge_method", `{"r": {"branches": "main", "merge_method": null}}`},
+		{"default_branch with refs prefix", `{"r": {"branches": "main", "default_branch": "refs/heads/main"}}`},
+		{"escape control char in branches", "{\"r\": {\"branches\": \"main\\u001b\"}}"},
+		{"del control char in branches", "{\"r\": {\"branches\": \"main\\u007f\"}}"},
+		{"bidi override in branches", "{\"r\": {\"branches\": \"main\\u202e\"}}"},
+		{"nested object field", `{"r": {"branches": {}}}`},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {

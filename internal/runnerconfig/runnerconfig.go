@@ -129,12 +129,9 @@ func Parse(data []byte, selfRepo string) (map[string]RepoConfig, error) {
 		}
 		seenLower[lower] = repo
 
-		var raw *rawRepoConfig
-		if err := dec.Decode(&raw); err != nil {
+		raw, err := decodeRawRepoConfig(dec)
+		if err != nil {
 			return nil, fmt.Errorf("repository %q: %w", repo, err)
-		}
-		if raw == nil {
-			return nil, fmt.Errorf("repository %q: entry must be an object", repo)
 		}
 		cfg, err := validateRepoConfig(raw)
 		if err != nil {
@@ -154,6 +151,77 @@ func Parse(data []byte, selfRepo string) (map[string]RepoConfig, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func decodeRawRepoConfig(dec *json.Decoder) (*rawRepoConfig, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, errors.New("entry must be an object")
+	}
+	var raw rawRepoConfig
+	seenLower := make(map[string]struct{}, 4)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		field, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("field name must be a string")
+		}
+		lower := strings.ToLower(field)
+		if _, dup := seenLower[lower]; dup {
+			return nil, fmt.Errorf("duplicate field %q", field)
+		}
+		seenLower[lower] = struct{}{}
+		valTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if valTok == nil {
+			return nil, fmt.Errorf("field %q must not be null", field)
+		}
+		switch field {
+		case "branches":
+			s, ok := valTok.(string)
+			if !ok {
+				return nil, errors.New("field \"branches\" must be a string")
+			}
+			raw.Branches = &s
+		case "default_branch":
+			s, ok := valTok.(string)
+			if !ok {
+				return nil, errors.New("field \"default_branch\" must be a string")
+			}
+			raw.DefaultBranch = &s
+		case "auto_merge":
+			b, ok := valTok.(bool)
+			if !ok {
+				return nil, errors.New("field \"auto_merge\" must be a boolean")
+			}
+			raw.AutoMerge = &b
+		case "merge_method":
+			s, ok := valTok.(string)
+			if !ok {
+				return nil, errors.New("field \"merge_method\" must be a string")
+			}
+			raw.MergeMethod = &s
+		default:
+			return nil, fmt.Errorf("unknown field %q", field)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return nil, errors.New("expected closing brace for repository entry")
+	}
+	return &raw, nil
 }
 
 func ensureEOF(dec *json.Decoder) error {
@@ -418,6 +486,9 @@ func validateBranchRef(ref string, allowHeadsPrefix bool) error {
 	if allowHeadsPrefix {
 		ref = strings.TrimPrefix(ref, "refs/heads/")
 	}
+	if strings.HasPrefix(ref, "refs/") {
+		return errors.New("invalid branch reference")
+	}
 	if ref == "" || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".lock") {
 		return errors.New("invalid branch reference")
 	}
@@ -438,8 +509,10 @@ func validateBranchRef(ref string, allowHeadsPrefix bool) error {
 }
 
 func validateSingleLine(s string) error {
-	if strings.ContainsAny(s, "\r\n\x00") {
-		return errors.New("must be a single line without control characters")
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return errors.New("must be a single line without control characters")
+		}
 	}
 	return nil
 }

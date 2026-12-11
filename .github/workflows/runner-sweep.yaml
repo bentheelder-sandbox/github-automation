@@ -83,7 +83,7 @@ jobs:
           fi
           dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
           bin="${dir}/github-automation"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 -fsSL --retry 3 --retry-connrefused \
             -o "${bin}" \
             "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
           test -f "${bin}" -a ! -L "${bin}"
@@ -145,7 +145,7 @@ jobs:
           fi
           dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
           bin="${dir}/github-automation"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 -fsSL --retry 3 --retry-connrefused \
             -o "${bin}" \
             "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
           test -f "${bin}" -a ! -L "${bin}"
@@ -233,7 +233,7 @@ jobs:
           fi
           dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
           bin="${dir}/github-automation"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 -fsSL --retry 3 --retry-connrefused \
             -o "${bin}" \
             "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
           test -f "${bin}" -a ! -L "${bin}"

@@ -64,7 +64,8 @@ jobs:
           AUTOMATION_REPO: ${{ inputs.automation_repo }}
           AUTOMATION_REF: ${{ inputs.automation_ref }}
         run: |
-          if [[ ! "${AUTOMATION_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          set -euo pipefail
+          if [[ ! "${AUTOMATION_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "/${AUTOMATION_REPO}/" == */./* ]] || [[ "/${AUTOMATION_REPO}/" == */../* ]]; then
             echo "invalid automation_repo: expected owner/repo" >&2
             exit 1
           fi
