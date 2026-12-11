@@ -33,7 +33,7 @@ on:
       exclude_workflows:
         description: comma-separated workflow filenames/names excluded from /retest
         type: string
-        default: automation-nudge.yaml,owners-check.yaml,owners-review-trigger.yaml,pr-gate.yaml,retest.yaml,merge-queue.yaml
+        default: automation-nudge.yaml,owners-review-trigger.yaml,pr-gate.yaml,retest.yaml
 
 permissions:
   contents: read
@@ -73,12 +73,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Build github-automation
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -buildvcs=false \
+            -o "${RUNNER_TEMP}/github-automation" ./cmd/github-automation
       - name: Run retest
         env:
           GITHUB_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ inputs.default_branch }}
           EXCLUDE_WORKFLOWS: ${{ inputs.exclude_workflows }}
         run: >-
-          go run ./cmd/github-automation retest
+          "${RUNNER_TEMP}/github-automation" retest
           --default-branch="${DEFAULT_BRANCH}"
           --exclude-workflows="${EXCLUDE_WORKFLOWS}"

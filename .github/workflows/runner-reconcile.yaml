@@ -20,21 +20,21 @@ on:
   workflow_call:
     inputs:
       automation_repo:
-        description: repository hosting github-automation
+        description: repository hosting github-automation release assets
         type: string
         default: agent-substrate/github-automation
-      automation_ref:
-        description: 40-character lowercase commit SHA of github-automation
+      binary_tag:
+        description: semver release tag (vX.Y.Z) hosting github-automation-linux-amd64
         type: string
         required: true
-      owners_environment:
-        description: environment holding OWNERS_BOT_CLIENT_ID and OWNERS_BOT_PRIVATE_KEY
+      binary_sha256:
+        description: expected 64-character lowercase SHA-256 digest of github-automation-linux-amd64
         type: string
-        default: owners-bot
-      merge_environment:
-        description: environment holding MERGE_BOT_CLIENT_ID and MERGE_BOT_PRIVATE_KEY
+        required: true
+      owners_app_id:
+        description: numeric GitHub App ID of the organization's owners-bot
         type: string
-        default: merge-bot
+        required: true
       mode:
         description: reconcile, merge-queue, merge-group, or sweep
         type: string
@@ -72,8 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      automation_repo: ${{ steps.validate.outputs.automation_repo }}
-      checkout_ref: ${{ steps.validate.outputs.checkout_ref }}
+      automation_repo: ${{ steps.bin.outputs.automation_repo }}
+      binary_tag: ${{ steps.bin.outputs.binary_tag }}
+      binary_sha256: ${{ steps.bin.outputs.binary_sha256 }}
+      owners_app_id: ${{ steps.bin.outputs.owners_app_id }}
       mode: ${{ steps.validate.outputs.mode }}
       repo: ${{ steps.validate.outputs.repo }}
       head_sha: ${{ steps.validate.outputs.head_sha }}
@@ -83,15 +85,52 @@ jobs:
       merge_group_head: ${{ steps.validate.outputs.merge_group_head }}
       branches: ${{ steps.validate.outputs.branches }}
       default_branch: ${{ steps.validate.outputs.default_branch }}
-      hold_label: ${{ steps.validate.outputs.hold_label }}
-      check_name: ${{ steps.validate.outputs.check_name }}
-      owners_app_id: ${{ steps.validate.outputs.owners_app_id }}
       auto_merge: ${{ steps.validate.outputs.auto_merge }}
       merge_method: ${{ steps.validate.outputs.merge_method }}
       run_owners: ${{ steps.validate.outputs.run_owners }}
       run_merge_queue: ${{ steps.validate.outputs.run_merge_queue }}
       concurrency_key: ${{ steps.validate.outputs.concurrency_key }}
     steps:
+      - name: Download and verify github-automation
+        id: bin
+        env:
+          AUTOMATION_REPO: ${{ inputs.automation_repo }}
+          BINARY_TAG: ${{ inputs.binary_tag }}
+          BINARY_SHA256: ${{ inputs.binary_sha256 }}
+          OWNERS_APP_ID: ${{ inputs.owners_app_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${AUTOMATION_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || [[ "/${AUTOMATION_REPO}/" == */./* ]] || [[ "/${AUTOMATION_REPO}/" == */../* ]]; then
+            >&2 echo "invalid automation_repo"
+            exit 1
+          fi
+          if [[ ! "${BINARY_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            >&2 echo "invalid binary_tag"
+            exit 1
+          fi
+          if [[ ! "${BINARY_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            >&2 echo "invalid binary_sha256"
+            exit 1
+          fi
+          if [[ ! "${OWNERS_APP_ID}" =~ ^[1-9][0-9]*$ ]]; then
+            >&2 echo "invalid owners_app_id"
+            exit 1
+          fi
+          dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
+          bin="${dir}/github-automation"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+            -o "${bin}" \
+            "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
+          test -f "${bin}" -a ! -L "${bin}"
+          printf '%s  %s\n' "${BINARY_SHA256}" "${bin}" | sha256sum -c - >/dev/null
+          chmod 0500 "${bin}"
+          {
+            printf 'path=%s\n' "${bin}"
+            printf 'automation_repo=%s\n' "${AUTOMATION_REPO}"
+            printf 'binary_tag=%s\n' "${BINARY_TAG}"
+            printf 'binary_sha256=%s\n' "${BINARY_SHA256}"
+            printf 'owners_app_id=%s\n' "${OWNERS_APP_ID}"
+          } >> "${GITHUB_OUTPUT}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
@@ -99,10 +138,7 @@ jobs:
       - name: Validate dispatch inputs against repos.json
         id: validate
         env:
-          AUTOMATION_REPO: ${{ inputs.automation_repo }}
-          AUTOMATION_REF: ${{ inputs.automation_ref }}
-          OWNERS_ENV: ${{ inputs.owners_environment }}
-          MERGE_ENV: ${{ inputs.merge_environment }}
+          BIN: ${{ steps.bin.outputs.path }}
           SELF_REPO: ${{ github.event.repository.name }}
           MODE: ${{ inputs.mode }}
           REPO: ${{ inputs.repo }}
@@ -113,136 +149,17 @@ jobs:
           MG_HEAD: ${{ inputs.merge_group_head }}
         run: |
           set -euo pipefail
-          if [[ ! "${AUTOMATION_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-            >&2 echo "invalid automation_repo"
-            exit 1
-          fi
-          if [[ ! "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-            >&2 echo "invalid automation_ref: expected 40-character lowercase commit SHA"
-            exit 1
-          fi
-          if [[ -z "${OWNERS_ENV}" || "${OWNERS_ENV}" =~ [[:space:]] || -z "${MERGE_ENV}" || "${MERGE_ENV}" =~ [[:space:]] ]]; then
-            >&2 echo "invalid environment name"
-            exit 1
-          fi
-          if [[ ! "${REPO}" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "${REPO}" == "." ]] || [[ "${REPO}" == ".." ]] || [[ "${REPO}" == "${SELF_REPO}" ]] || [[ "${REPO}" == "github-admin" ]] || [[ "${REPO}" == "github-automation" ]]; then
-            >&2 echo "repository is not allowlisted"
-            exit 1
-          fi
-          if [[ -n "${HEAD_SHA}" && ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-            >&2 echo "invalid head_sha"
-            exit 1
-          fi
-          if [[ -n "${PR}" && ! "${PR}" =~ ^[1-9][0-9]*$ ]]; then
-            >&2 echo "invalid pr"
-            exit 1
-          fi
-          if [[ -n "${COMMENT_ID}" && ! "${COMMENT_ID}" =~ ^[1-9][0-9]*$ ]]; then
-            >&2 echo "invalid comment_id"
-            exit 1
-          fi
-          if [[ -n "${MG_HEAD}" && ! "${MG_HEAD}" =~ ^[0-9a-f]{40}$ ]]; then
-            >&2 echo "invalid merge_group_head"
-            exit 1
-          fi
-          if [[ -n "${BASE_REF}" ]]; then
-            if [[ ! "${BASE_REF}" =~ ^(refs/heads/)?[A-Za-z0-9._/-]+$ ]] || [[ "${BASE_REF}" == /* ]] || [[ "${BASE_REF}" == *".."* ]] || [[ "/${BASE_REF}/" == */./* ]] || [[ "${BASE_REF}" == *"//"* ]] || [[ "${BASE_REF}" == */ ]] || [[ "${BASE_REF}" == *.lock ]]; then
-              >&2 echo "invalid base_ref"
-              exit 1
-            fi
-          fi
-          run_owners=false
-          run_mq=false
-          key=""
-          case "${MODE}" in
-            reconcile)
-              test -n "${HEAD_SHA}"
-              test -z "${PR}"
-              test -z "${COMMENT_ID}"
-              test -z "${BASE_REF}"
-              test -z "${MG_HEAD}"
-              run_owners=true
-              run_mq=true
-              key="${REPO}-${HEAD_SHA}"
-              ;;
-            merge-queue)
-              test -z "${BASE_REF}"
-              test -z "${MG_HEAD}"
-              if [[ -n "${COMMENT_ID}" ]]; then
-                test -n "${PR}"
-                test -z "${HEAD_SHA}"
-                key="${REPO}-pr-${PR}"
-              elif [[ -n "${HEAD_SHA}" ]]; then
-                test -z "${PR}"
-                key="${REPO}-${HEAD_SHA}"
-              else
-                >&2 echo "merge-queue requires head_sha or pr with comment_id"
-                exit 1
-              fi
-              run_mq=true
-              ;;
-            merge-group)
-              test -n "${BASE_REF}"
-              test -n "${MG_HEAD}"
-              test -z "${HEAD_SHA}"
-              test -z "${PR}"
-              test -z "${COMMENT_ID}"
-              run_owners=true
-              key="${REPO}-mg-${MG_HEAD}"
-              ;;
-            sweep)
-              test -z "${HEAD_SHA}"
-              test -z "${PR}"
-              test -z "${COMMENT_ID}"
-              test -z "${BASE_REF}"
-              test -z "${MG_HEAD}"
-              run_owners=true
-              run_mq=true
-              key="${REPO}-sweep"
-              ;;
-            *)
-              >&2 echo "unsupported mode"
-              exit 1
-              ;;
-          esac
-          cfg="$(jq -ce --arg r "${REPO}" '
-            def non_empty_line: type == "string" and test("[^[:space:]]") and (test("[\r\n]") | not);
-            def allowed_keys: ["auto_merge", "branches", "check_name", "default_branch", "hold_label", "merge_method", "owners_app_id"];
-            select(type == "object" and has($r))
-            | .[$r]
-            | select(
-                type == "object"
-                and (keys | sort == allowed_keys)
-                and (.branches | non_empty_line)
-                and (.default_branch | non_empty_line and (test("[[:space:]]") | not))
-                and (.hold_label | non_empty_line)
-                and (.check_name | non_empty_line)
-                and (.owners_app_id | type == "string" and test("\\A[1-9][0-9]*\\z"))
-                and (.auto_merge | type == "boolean")
-                and (.merge_method | . == "SQUASH" or . == "MERGE" or . == "REBASE")
-              )
-          ' repos.json)"
-          {
-            printf 'automation_repo=%s\n' "${AUTOMATION_REPO}"
-            printf 'checkout_ref=%s\n' "${AUTOMATION_REF}"
-            printf 'mode=%s\n' "${MODE}"
-            printf 'repo=%s\n' "${REPO}"
-            printf 'head_sha=%s\n' "${HEAD_SHA}"
-            printf 'pr=%s\n' "${PR}"
-            printf 'comment_id=%s\n' "${COMMENT_ID}"
-            printf 'base_ref=%s\n' "${BASE_REF}"
-            printf 'merge_group_head=%s\n' "${MG_HEAD}"
-            printf 'branches=%s\n' "$(jq -r '.branches' <<<"${cfg}")"
-            printf 'default_branch=%s\n' "$(jq -r '.default_branch' <<<"${cfg}")"
-            printf 'hold_label=%s\n' "$(jq -r '.hold_label' <<<"${cfg}")"
-            printf 'check_name=%s\n' "$(jq -r '.check_name' <<<"${cfg}")"
-            printf 'owners_app_id=%s\n' "$(jq -r '.owners_app_id' <<<"${cfg}")"
-            printf 'auto_merge=%s\n' "$(jq -r '.auto_merge' <<<"${cfg}")"
-            printf 'merge_method=%s\n' "$(jq -r '.merge_method' <<<"${cfg}")"
-            printf 'run_owners=%s\n' "${run_owners}"
-            printf 'run_merge_queue=%s\n' "${run_mq}"
-            printf 'concurrency_key=%s\n' "${key}"
-          } >> "${GITHUB_OUTPUT}"
+          exec "${BIN}" runner-config resolve \
+            --file=repos.json \
+            "--self-repo=${SELF_REPO}" \
+            "--mode=${MODE}" \
+            "--repo=${REPO}" \
+            "--head-sha=${HEAD_SHA}" \
+            "--pr=${PR}" \
+            "--comment-id=${COMMENT_ID}" \
+            "--base-ref=${BASE_REF}" \
+            "--merge-group-head=${MG_HEAD}" \
+            "--github-output=${GITHUB_OUTPUT}"
 
   owners-check:
     needs: resolve
@@ -253,20 +170,30 @@ jobs:
       group: owners-${{ needs.resolve.outputs.concurrency_key }}
       cancel-in-progress: false
     environment:
-      name: ${{ inputs.owners_environment }}
+      name: owners-bot
       deployment: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ needs.resolve.outputs.automation_repo }}
-          ref: ${{ needs.resolve.outputs.checkout_ref }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Build github-automation
-        run: go build -o "${RUNNER_TEMP}/github-automation" ./cmd/github-automation
+      - name: Download and verify github-automation
+        id: bin
+        env:
+          AUTOMATION_REPO: ${{ needs.resolve.outputs.automation_repo }}
+          BINARY_TAG: ${{ needs.resolve.outputs.binary_tag }}
+          BINARY_SHA256: ${{ needs.resolve.outputs.binary_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BINARY_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            >&2 echo "invalid binary_sha256"
+            exit 1
+          fi
+          dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
+          bin="${dir}/github-automation"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+            -o "${bin}" \
+            "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
+          test -f "${bin}" -a ! -L "${bin}"
+          printf '%s  %s\n' "${BINARY_SHA256}" "${bin}" | sha256sum -c - >/dev/null
+          chmod 0500 "${bin}"
+          printf 'path=%s\n' "${bin}" >> "${GITHUB_OUTPUT}"
       - name: Mint single-repo owners-bot token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -281,6 +208,7 @@ jobs:
           permission-pull-requests: read
       - name: Run owners-check
         env:
+          BIN: ${{ steps.bin.outputs.path }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: ${{ github.repository_owner }}/${{ needs.resolve.outputs.repo }}
           MODE: ${{ needs.resolve.outputs.mode }}
@@ -288,8 +216,6 @@ jobs:
           BASE_REF: ${{ needs.resolve.outputs.base_ref }}
           MG_HEAD: ${{ needs.resolve.outputs.merge_group_head }}
           BRANCHES: ${{ needs.resolve.outputs.branches }}
-          HOLD_LABEL: ${{ needs.resolve.outputs.hold_label }}
-          CHECK_NAME: ${{ needs.resolve.outputs.check_name }}
           OWNERS_APP_ID: ${{ needs.resolve.outputs.owners_app_id }}
         run: |
           set -euo pipefail
@@ -297,19 +223,19 @@ jobs:
             --event-path=
             "--repo=${TARGET_REPO}"
             "--branches=${BRANCHES}"
-            "--hold-label=${HOLD_LABEL}"
-            "--check-name=${CHECK_NAME}"
+            "--hold-label=DO NOT MERGE"
+            "--check-name=owners"
             "--owners-app-id=${OWNERS_APP_ID}"
           )
           case "${MODE}" in
             reconcile)
-              exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--head-sha=${HEAD_SHA}"
+              exec "${BIN}" owners-check "${common[@]}" "--head-sha=${HEAD_SHA}"
               ;;
             merge-group)
-              exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--base-ref=${BASE_REF}" "--merge-group-head=${MG_HEAD}"
+              exec "${BIN}" owners-check "${common[@]}" "--base-ref=${BASE_REF}" "--merge-group-head=${MG_HEAD}"
               ;;
             sweep)
-              exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" --sweep --since=0s
+              exec "${BIN}" owners-check "${common[@]}" --sweep --since=0s
               ;;
             *)
               >&2 echo "unsupported mode"
@@ -326,20 +252,30 @@ jobs:
       group: mq-${{ needs.resolve.outputs.concurrency_key }}
       cancel-in-progress: false
     environment:
-      name: ${{ inputs.merge_environment }}
+      name: merge-bot
       deployment: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ needs.resolve.outputs.automation_repo }}
-          ref: ${{ needs.resolve.outputs.checkout_ref }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Build github-automation
-        run: go build -o "${RUNNER_TEMP}/github-automation" ./cmd/github-automation
+      - name: Download and verify github-automation
+        id: bin
+        env:
+          AUTOMATION_REPO: ${{ needs.resolve.outputs.automation_repo }}
+          BINARY_TAG: ${{ needs.resolve.outputs.binary_tag }}
+          BINARY_SHA256: ${{ needs.resolve.outputs.binary_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BINARY_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            >&2 echo "invalid binary_sha256"
+            exit 1
+          fi
+          dir="$(mktemp -d "${RUNNER_TEMP}/ga-bin.XXXXXX")"
+          bin="${dir}/github-automation"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-connrefused \
+            -o "${bin}" \
+            "https://github.com/${AUTOMATION_REPO}/releases/download/${BINARY_TAG}/github-automation-linux-amd64"
+          test -f "${bin}" -a ! -L "${bin}"
+          printf '%s  %s\n' "${BINARY_SHA256}" "${bin}" | sha256sum -c - >/dev/null
+          chmod 0500 "${bin}"
+          printf 'path=%s\n' "${bin}" >> "${GITHUB_OUTPUT}"
       - name: Mint single-repo merge-bot token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -355,6 +291,7 @@ jobs:
           permission-pull-requests: write
       - name: Run merge-queue
         env:
+          BIN: ${{ steps.bin.outputs.path }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: ${{ github.repository_owner }}/${{ needs.resolve.outputs.repo }}
           MODE: ${{ needs.resolve.outputs.mode }}
@@ -363,8 +300,6 @@ jobs:
           COMMENT_ID: ${{ needs.resolve.outputs.comment_id }}
           BRANCHES: ${{ needs.resolve.outputs.branches }}
           DEFAULT_BRANCH: ${{ needs.resolve.outputs.default_branch }}
-          HOLD_LABEL: ${{ needs.resolve.outputs.hold_label }}
-          CHECK_NAME: ${{ needs.resolve.outputs.check_name }}
           OWNERS_APP_ID: ${{ needs.resolve.outputs.owners_app_id }}
           AUTO_MERGE: ${{ needs.resolve.outputs.auto_merge }}
           MERGE_METHOD: ${{ needs.resolve.outputs.merge_method }}
@@ -375,16 +310,16 @@ jobs:
             "--repo=${TARGET_REPO}"
             "--branches=${BRANCHES}"
             "--default-branch=${DEFAULT_BRANCH}"
-            "--hold-label=${HOLD_LABEL}"
-            "--check-name=${CHECK_NAME}"
+            "--hold-label=DO NOT MERGE"
+            "--check-name=owners"
             "--owners-app-id=${OWNERS_APP_ID}"
             "--auto-merge=${AUTO_MERGE}"
             "--merge-method=${MERGE_METHOD}"
           )
           if [[ "${MODE}" == "sweep" ]]; then
-            exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" --sweep-queued
+            exec "${BIN}" merge-queue "${args[@]}" --sweep-queued
           fi
           if [[ -n "${COMMENT_ID}" ]]; then
-            exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--pr=${PR}" "--comment-id=${COMMENT_ID}"
+            exec "${BIN}" merge-queue "${args[@]}" "--pr=${PR}" "--comment-id=${COMMENT_ID}"
           fi
-          exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--head-sha=${HEAD_SHA}"
+          exec "${BIN}" merge-queue "${args[@]}" "--head-sha=${HEAD_SHA}"
