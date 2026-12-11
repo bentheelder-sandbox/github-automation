@@ -1,0 +1,164 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reusable workflow executed inside an organization's locked-down automation-runner
+# repository to periodically sweep all repositories listed in repos.json.
+name: runner-sweep
+on:
+  workflow_call:
+    inputs:
+      automation_repo:
+        description: repository hosting github-automation
+        type: string
+        default: agent-substrate/github-automation
+      automation_ref:
+        description: 40-character commit SHA or v-prefixed tag of github-automation
+        type: string
+        required: true
+      owners_environment:
+        description: environment holding OWNERS_BOT_CLIENT_ID and OWNERS_BOT_PRIVATE_KEY
+        type: string
+        default: owners-bot
+      since:
+        description: lookback duration for sweep (0s for full sweep)
+        type: string
+        default: 45m
+
+permissions: {}
+
+jobs:
+  list:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      repos: ${{ steps.read.outputs.repos }}
+      automation_repo: ${{ steps.read.outputs.automation_repo }}
+      checkout_ref: ${{ steps.read.outputs.checkout_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate inputs and read repos.json
+        id: read
+        env:
+          AUTOMATION_REPO: ${{ inputs.automation_repo }}
+          AUTOMATION_REF: ${{ inputs.automation_ref }}
+          OWNERS_ENV: ${{ inputs.owners_environment }}
+          SELF_REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${AUTOMATION_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            >&2 echo "invalid automation_repo"
+            exit 1
+          fi
+          if [[ "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            checkout_ref="${AUTOMATION_REF}"
+          elif [[ "${AUTOMATION_REF}" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+            checkout_ref="refs/tags/${AUTOMATION_REF}"
+          else
+            >&2 echo "invalid automation_ref"
+            exit 1
+          fi
+          if [[ -z "${OWNERS_ENV}" || "${OWNERS_ENV}" =~ [[:space:]] ]]; then
+            >&2 echo "invalid owners_environment"
+            exit 1
+          fi
+          repos="$(jq -ce --arg self "${SELF_REPO}" '
+            def non_empty_line: type == "string" and length > 0 and (test("[\r\n]") | not);
+            select(type == "object")
+            | to_entries as $entries
+            | $entries
+            | map(
+                select(
+                  (.key | test("^[A-Za-z0-9._-]+$") and . != $self and . != "github-admin")
+                  and (.value | type == "object"
+                    and (.branches | non_empty_line)
+                    and (.hold_label | non_empty_line)
+                    and (.check_name | non_empty_line)
+                    and (.owners_app_id | type == "string" and test("^[1-9][0-9]*$")))
+                )
+              )
+            | select(length == ($entries | length))
+            | map(.key)
+          ' repos.json)"
+          {
+            printf 'repos=%s\n' "${repos}"
+            printf 'automation_repo=%s\n' "${AUTOMATION_REPO}"
+            printf 'checkout_ref=%s\n' "${checkout_ref}"
+          } >> "${GITHUB_OUTPUT}"
+
+  sweep:
+    needs: list
+    if: needs.list.outputs.repos != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: owners-${{ matrix.repo }}-sweep
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJson(needs.list.outputs.repos) }}
+    environment:
+      name: ${{ inputs.owners_environment }}
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: runner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.list.outputs.automation_repo }}
+          ref: ${{ needs.list.outputs.checkout_ref }}
+          persist-credentials: false
+          path: automation
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: automation/go.mod
+          cache: false
+      - name: Build github-automation
+        working-directory: automation
+        run: go build -o "${RUNNER_TEMP}/github-automation" ./cmd/github-automation
+      - name: Mint single-repo owners-bot token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.OWNERS_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.OWNERS_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.repo }}
+          permission-checks: write
+          permission-contents: read
+          permission-merge-queues: read
+          permission-pull-requests: read
+      - name: Sweep open PRs
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ matrix.repo }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          set -euo pipefail
+          cfg="$(jq -c --arg r "${REPO}" '.[$r]' runner/repos.json)"
+          exec "${RUNNER_TEMP}/github-automation" owners-check \
+            --event-path= \
+            "--repo=${OWNER}/${REPO}" \
+            "--branches=$(jq -r '.branches' <<<"${cfg}")" \
+            "--hold-label=$(jq -r '.hold_label' <<<"${cfg}")" \
+            "--check-name=$(jq -r '.check_name' <<<"${cfg}")" \
+            "--owners-app-id=$(jq -r '.owners_app_id' <<<"${cfg}")" \
+            --sweep \
+            "--since=${SINCE}"

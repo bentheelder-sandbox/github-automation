@@ -1,0 +1,167 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reusable workflow that dispatches an untrusted reconcile hint to the org's
+# central automation-runner repo using an actions:write-only GitHub App.
+name: nudge
+on:
+  workflow_call:
+    inputs:
+      runner_repo:
+        description: bare repository name hosting the central reconcile workflow in this organization
+        type: string
+        default: automation-runner
+      runner_workflow:
+        description: workflow filename inside runner_repo to dispatch
+        type: string
+        default: reconcile.yaml
+      runner_ref:
+        description: branch or tag ref in runner_repo to dispatch
+        type: string
+        default: main
+      ci_workflows:
+        description: comma-separated workflow paths whose successful pull_request workflow_run nudges merge-queue
+        type: string
+        default: .github/workflows/pr-workflow.yaml
+    secrets:
+      AUTOMATION_NUDGE_CLIENT_ID:
+        description: Client ID of the actions:write-only doorbell GitHub App
+        required: true
+      AUTOMATION_NUDGE_PRIVATE_KEY:
+        description: Private key PEM of the actions:write-only doorbell GitHub App
+        required: true
+
+permissions: {}
+
+jobs:
+  nudge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate runner inputs
+        id: cfg
+        env:
+          RUNNER_REPO: ${{ inputs.runner_repo }}
+          RUNNER_WORKFLOW: ${{ inputs.runner_workflow }}
+          RUNNER_REF: ${{ inputs.runner_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RUNNER_REPO}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            >&2 echo "invalid runner_repo"
+            exit 1
+          fi
+          if [[ ! "${RUNNER_WORKFLOW}" =~ ^[A-Za-z0-9._-]+\.(yaml|yml)$ ]]; then
+            >&2 echo "invalid runner_workflow"
+            exit 1
+          fi
+          if [[ ! "${RUNNER_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${RUNNER_REF}" == *".."* ]]; then
+            >&2 echo "invalid runner_ref"
+            exit 1
+          fi
+          {
+            printf 'runner_repo=%s\n' "${RUNNER_REPO}"
+            printf 'runner_workflow=%s\n' "${RUNNER_WORKFLOW}"
+            printf 'runner_ref=%s\n' "${RUNNER_REF}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Mint actions:write doorbell token
+        id: nudge-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_NUDGE_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_NUDGE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.cfg.outputs.runner_repo }}
+          permission-actions: write
+      - name: Dispatch reconcile on automation-runner
+        env:
+          GH_TOKEN: ${{ steps.nudge-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          RUNNER_REPO: ${{ steps.cfg.outputs.runner_repo }}
+          RUNNER_WORKFLOW: ${{ steps.cfg.outputs.runner_workflow }}
+          RUNNER_REF: ${{ steps.cfg.outputs.runner_ref }}
+          CI_WORKFLOWS: ${{ inputs.ci_workflows }}
+          REPO: ${{ github.event.repository.name }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          WR_PATH: ${{ github.event.workflow_run.path }}
+          PR_NUM: ${{ github.event.pull_request.number || github.event.issue.number }}
+          IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BEFORE: ${{ github.event.before }}
+          WR_HEAD: ${{ github.event.workflow_run.head_sha }}
+          MG_BASE: ${{ github.event.merge_group.base_ref }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          mode=""
+          head_sha=""
+          before_sha=""
+          pr=""
+          comment_id=""
+          base_ref=""
+          mg_head=""
+          case "${EVENT_NAME}" in
+            merge_group)
+              mode="merge-group"
+              base_ref="${MG_BASE}"
+              mg_head="${MG_HEAD}"
+              ;;
+            push)
+              mode="sweep"
+              ;;
+            issue_comment)
+              if [[ "${IS_PR_COMMENT}" != "true" || "${ACTION}" != "created" ]]; then
+                exit 0
+              fi
+              mode="merge-queue"
+              pr="${PR_NUM}"
+              comment_id="${COMMENT_ID}"
+              ;;
+            workflow_run)
+              head_sha="${WR_HEAD}"
+              if [[ ",${CI_WORKFLOWS}," == *",${WR_PATH},"* ]]; then
+                mode="merge-queue"
+              else
+                mode="reconcile"
+              fi
+              ;;
+            pull_request_target)
+              head_sha="${PR_HEAD}"
+              if [[ "${ACTION}" == "ready_for_review" || "${ACTION}" == "converted_to_draft" ]]; then
+                mode="merge-queue"
+              else
+                mode="reconcile"
+                if [[ "${ACTION}" == "synchronize" ]]; then
+                  before_sha="${PR_BEFORE}"
+                fi
+              fi
+              ;;
+            *)
+              >&2 echo "unexpected event: ${EVENT_NAME}"
+              exit 1
+              ;;
+          esac
+          payload="$(jq -n \
+            --arg ref "${RUNNER_REF}" \
+            --arg mode "${mode}" \
+            --arg repo "${REPO}" \
+            --arg head_sha "${head_sha}" \
+            --arg before_sha "${before_sha}" \
+            --arg pr "${pr}" \
+            --arg comment_id "${comment_id}" \
+            --arg base_ref "${base_ref}" \
+            --arg mg_head "${mg_head}" \
+            '{ref: $ref, inputs: {mode: $mode, repo: $repo, head_sha: $head_sha, before_sha: $before_sha, pr: $pr, comment_id: $comment_id, base_ref: $base_ref, merge_group_head: $mg_head}}')"
+          gh api --method POST "repos/${OWNER}/${RUNNER_REPO}/actions/workflows/${RUNNER_WORKFLOW}/dispatches" --input - <<<"${payload}"
