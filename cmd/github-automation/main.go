@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -448,6 +449,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	repoFlag := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "target owner/repo")
 	eventPath := fs.String("event-path", os.Getenv("GITHUB_EVENT_PATH"), "path to GitHub Actions event JSON")
 	prNum := fs.Int("pr", 0, "pull request number")
+	commentID := fs.Int64("comment-id", 0, "issue comment ID to fetch live for /enqueue authorization (requires --pr)")
 	headSHA := fs.String("head-sha", "", "PR head commit SHA (resolves all matching open PRs)")
 	defaultBranch := fs.String("default-branch", mergequeue.DefaultBranch, "default branch for /enqueue OWNERS authorization")
 	branches := fs.String("branches", "main", "comma-separated path.Match branch patterns with optional ! exclusions (* does not cross /)")
@@ -478,7 +480,24 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	var commentCtx *mergequeue.CommentContext
 	eventName := strings.TrimSpace(os.Getenv("GITHUB_EVENT_NAME"))
-	if eventName == "issue_comment" || ev.Comment != nil {
+	if *commentID < 0 {
+		return errors.New("comment-id must be positive")
+	}
+	if *commentID > 0 {
+		if *prNum <= 0 {
+			return errors.New("comment-id requires --pr")
+		}
+		if *headSHA != "" {
+			return errors.New("comment-id cannot be combined with --head-sha")
+		}
+		if *forceDequeue {
+			return errors.New("comment-id cannot be combined with --dequeue")
+		}
+		if eventName == "issue_comment" || ev.Comment != nil {
+			return errors.New("comment-id cannot be combined with an issue_comment event payload")
+		}
+	}
+	if *commentID == 0 && (eventName == "issue_comment" || ev.Comment != nil) {
 		if ev.Issue == nil {
 			return errors.New("issue_comment event payload is missing issue")
 		}
@@ -518,6 +537,20 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
+	if *commentID > 0 {
+		cm, err := client.GetIssueComment(ctx, owner, repo, *commentID)
+		if err != nil {
+			return fmt.Errorf("failed to fetch comment %d: %w", *commentID, err)
+		}
+		if !commentMatchesIssue(cm.IssueURL, owner, repo, *prNum) {
+			return fmt.Errorf("comment %d issue_url %q does not match %s/%s#%d", *commentID, cm.IssueURL, owner, repo, *prNum)
+		}
+		commentCtx = &mergequeue.CommentContext{
+			Author:     cm.User.Login,
+			AuthorType: cm.User.Type,
+			Body:       cm.Body,
+		}
+	}
 	actions, err := mergequeue.Run(ctx, client, mergequeue.Options{
 		Owner:         owner,
 		Repo:          repo,
@@ -541,4 +574,13 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stdout, "PR #%d: %s (%s)\n", a.PRNumber, a.Action, a.Reason)
 	}
 	return nil
+}
+
+func commentMatchesIssue(issueURL, owner, repo string, prNum int) bool {
+	u, err := url.Parse(strings.TrimSpace(issueURL))
+	if err != nil {
+		return false
+	}
+	want := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), prNum)
+	return strings.EqualFold(u.EscapedPath(), want)
 }

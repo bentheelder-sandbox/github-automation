@@ -533,9 +533,10 @@ func (i *Issue) HasLabel(name string) bool {
 
 // IssueComment represents an issue or PR comment
 type IssueComment struct {
-	ID   int64  `json:"id"`
-	Body string `json:"body"`
-	User User   `json:"user"`
+	ID       int64  `json:"id"`
+	IssueURL string `json:"issue_url"`
+	Body     string `json:"body"`
+	User     User   `json:"user"`
 }
 
 // CheckRunOutput holds the title and markdown summary for a check run
@@ -936,6 +937,16 @@ func (c *Client) GetIssue(ctx context.Context, owner, repo string, number int) (
 		return nil, err
 	}
 	return &issue, nil
+}
+
+// GetIssueComment fetches a single issue or PR comment by numeric ID
+func (c *Client) GetIssueComment(ctx context.Context, owner, repo string, commentID int64) (*IssueComment, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/comments/%d", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), commentID)
+	var cm IssueComment
+	if _, err := c.doJSON(ctx, http.MethodGet, u, nil, &cm); err != nil {
+		return nil, err
+	}
+	return &cm, nil
 }
 
 // ListIssueComments lists comments on an issue or PR

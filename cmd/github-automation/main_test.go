@@ -133,6 +133,12 @@ func TestRecordedEventReplay(t *testing.T) {
 		case r.URL.Path == "/repos/agent-substrate/substrate/actions/runs/702/approve" && r.Method == http.MethodPost:
 			gotApprovedRun = true
 			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/repos/agent-substrate/substrate/issues/comments/901" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"id":901,"issue_url":"https://api.github.com/repos/agent-substrate/substrate/issues/42","body":"/enqueue","user":{"id":20,"login":"netowner","type":"User"}}`))
+		case r.URL.Path == "/repos/agent-substrate/substrate/issues/comments/902" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"id":902,"issue_url":"https://api.github.com/repos/agent-substrate/substrate/issues/99","body":"/enqueue","user":{"id":20,"login":"netowner","type":"User"}}`))
+		case r.URL.Path == "/repos/agent-substrate/substrate/issues/comments/903" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"id":903,"issue_url":"https://api.github.com/repos/agent-substrate/substrate/issues/42","body":"/enqueue","user":{"id":30,"login":"outsider","type":"User"}}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
 			http.NotFound(w, r)
@@ -242,6 +248,36 @@ func TestRecordedEventReplay(t *testing.T) {
 		missingComment := writeEvent("missing-comment.json", `{"action":"created","issue":{"number":42,"pull_request":{"url":"x"}}}`)
 		if err := run(context.Background(), []string{"merge-queue", "--event-path=" + missingComment, "--owners-app-id=888"}, &out, &errBuf); err == nil {
 			t.Fatal("expected issue_comment payload without comment to fail")
+		}
+	})
+
+	t.Run("merge-queue --comment-id live fetch", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--pr=42", "--comment-id=901", "--owners-app-id=888"}, &out, &errBuf); err != nil {
+			t.Fatalf("merge-queue --comment-id=901 failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "already in merge queue") {
+			t.Errorf("expected authorized live comment to reconcile PR #42, got %q", out.String())
+		}
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--pr=42", "--comment-id=902", "--owners-app-id=888"}, &out, &errBuf); err == nil {
+			t.Fatal("expected comment belonging to PR #99 to fail")
+		}
+		out.Reset()
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--pr=42", "--comment-id=903", "--owners-app-id=888"}, &out, &errBuf); err != nil {
+			t.Fatalf("merge-queue --comment-id=903 failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "not in main OWNERS") {
+			t.Errorf("expected outsider comment noop, got %q", out.String())
+		}
+		for _, args := range [][]string{
+			{"merge-queue", "--event-path=", "--comment-id=901", "--owners-app-id=888"},
+			{"merge-queue", "--event-path=", "--pr=42", "--head-sha=forksha42", "--comment-id=901", "--owners-app-id=888"},
+			{"merge-queue", "--event-path=", "--pr=42", "--comment-id=901", "--dequeue=true", "--owners-app-id=888"},
+			{"merge-queue", "--event-path=", "--pr=42", "--comment-id=-1", "--owners-app-id=888"},
+		} {
+			if err := run(context.Background(), args, &out, &errBuf); err == nil {
+				t.Errorf("expected %v to fail", args)
+			}
 		}
 	})
 
