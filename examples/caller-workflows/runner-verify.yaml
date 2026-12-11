@@ -97,7 +97,8 @@ jobs:
                   sys.exit(f"{name}: expected exactly one job")
               jname, job = next(iter(jobs.items()))
               cond = str(job.get("if", "")).strip()
-              if cond.startswith("${{") and cond.endswith("}}"):
+              expr_open = "$" + "{{"
+              if cond.startswith(expr_open) and cond.endswith("}}"):
                   cond = cond[3:-2].strip()
               cond = " ".join(cond.split())
               if cond != want_if:
