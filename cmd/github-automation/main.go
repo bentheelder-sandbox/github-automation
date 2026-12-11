@@ -459,6 +459,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	autoMerge := fs.Bool("auto-merge", false, "use enablePullRequestAutoMerge instead of direct enqueuePullRequest")
 	mergeMethod := fs.String("merge-method", "SQUASH", "merge method for --auto-merge (SQUASH, MERGE, REBASE)")
 	forceDequeue := fs.Bool("dequeue", false, "force dequeue regardless of check state")
+	sweepQueued := fs.Bool("sweep-queued", false, "dequeue ineligible PRs currently in managed merge queues without enqueuing")
 	dryRun := fs.Bool("dry-run", false, "evaluate without calling enqueuePullRequest/dequeuePullRequest")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -482,6 +483,9 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	eventName := strings.TrimSpace(os.Getenv("GITHUB_EVENT_NAME"))
 	if *commentID < 0 {
 		return errors.New("comment-id must be positive")
+	}
+	if *sweepQueued && (*prNum != 0 || *headSHA != "" || *commentID != 0 || *forceDequeue || eventName == "issue_comment" || ev.Comment != nil) {
+		return errors.New("sweep-queued cannot be combined with pr, head-sha, comment-id, dequeue, or an issue_comment event payload")
 	}
 	if *commentID > 0 {
 		if *prNum <= 0 {
@@ -522,7 +526,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 			Body:       ev.Comment.Body,
 		}
 	}
-	if *prNum == 0 && *headSHA == "" {
+	if !*sweepQueued && *prNum == 0 && *headSHA == "" {
 		switch {
 		case ev.PullRequest != nil && ev.PullRequest.Number > 0:
 			*prNum = ev.PullRequest.Number
@@ -564,6 +568,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 		AutoMerge:     *autoMerge,
 		MergeMethod:   *mergeMethod,
 		ForceDequeue:  *forceDequeue,
+		SweepQueued:   *sweepQueued,
 		DryRun:        *dryRun,
 		Comment:       commentCtx,
 	})
@@ -578,7 +583,7 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 func commentMatchesIssue(issueURL, owner, repo string, prNum int) bool {
 	u, err := url.Parse(strings.TrimSpace(issueURL))
-	if err != nil {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	want := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), prNum)

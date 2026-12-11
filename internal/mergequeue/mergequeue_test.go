@@ -33,6 +33,7 @@ type fakeClient struct {
 	baseRefChanged   map[int]time.Time
 	openBySHA        map[string][]int
 	checks           map[string][]gh.CheckRun
+	matchingRefs     []gh.GitRef
 	mqEntries        map[string][]gh.MergeQueueEntry
 	mqErr            error
 	enqueueErr       error
@@ -97,6 +98,9 @@ func (f *fakeClient) LatestBaseRefChangedAt(_ context.Context, _, _ string, n in
 }
 func (f *fakeClient) ListOpenPullRequestsByHeadSHA(_ context.Context, _, _, sha string) ([]int, error) {
 	return f.openBySHA[sha], nil
+}
+func (f *fakeClient) ListMatchingRefs(context.Context, string, string, string) ([]gh.GitRef, error) {
+	return f.matchingRefs, nil
 }
 func (f *fakeClient) ListCheckRunsForRef(_ context.Context, _, _, ref, _ string, _ int64) ([]gh.CheckRun, error) {
 	return f.checks[ref], nil
@@ -590,6 +594,61 @@ func TestMergeQueueSync(t *testing.T) {
 			Owner: "o", Repo: "r", PRNumber: 1, OwnersAppID: 777, DefaultBranch: "main branch",
 		}); err == nil {
 			t.Fatal("expected whitespace DefaultBranch to fail")
+		}
+	})
+
+	t.Run("sweep-queued dequeues revoked or held queued PRs across managed branches without enqueuing", func(t *testing.T) {
+		var relRef, excludedRef gh.GitRef
+		relRef.Ref = "refs/heads/gh-readonly-queue/release-1.1/pr-2-abc"
+		relRef.Object.SHA = "mq2"
+		excludedRef.Ref = "refs/heads/gh-readonly-queue/release-1.0/pr-3-def"
+		excludedRef.Object.SHA = "mq3"
+		fc := &fakeClient{
+			matchingRefs: []gh.GitRef{relRef, excludedRef},
+			prs: map[int]*gh.PullRequest{
+				1: {Number: 1, NodeID: "PR_1", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha1"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
+				2: {Number: 2, NodeID: "PR_2", State: "open", Base: gh.PullRequestRef{Ref: "release-1.1"}, Head: gh.PullRequestRef{SHA: "sha2"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1, Labels: []gh.Label{{Name: "DO NOT MERGE"}}},
+				3: {Number: 3, NodeID: "PR_3", State: "open", Base: gh.PullRequestRef{Ref: "release-1.0"}, Head: gh.PullRequestRef{SHA: "sha3"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
+				4: {Number: 4, NodeID: "PR_4", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha4"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
+			},
+			files: map[int][]gh.PullRequestFile{
+				1: {{Filename: "a.go"}},
+				2: {{Filename: "b.go"}},
+				3: {{Filename: "c.go"}},
+				4: {{Filename: "d.go"}},
+			},
+			reviews: map[int][]gh.Review{
+				4: {{ID: 1, User: gh.User{ID: 20, Login: "rootowner", Type: "User"}, State: "APPROVED", CommitID: "sha4"}},
+			},
+			checks: map[string][]gh.CheckRun{
+				"sha1": {{ID: 1, Name: "owners", Status: "queued", App: ownersApp}},
+				"sha4": {{ID: 4, Name: "owners", Status: "completed", Conclusion: "success", App: ownersApp}},
+			},
+			mqEntries: map[string][]gh.MergeQueueEntry{
+				"main":        {{PRNumber: 1}, {PRNumber: 4}},
+				"release-1.1": {{PRNumber: 2}},
+				"release-1.0": {{PRNumber: 3}},
+			},
+			enqueued: map[string]string{},
+		}
+		acts, err := Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", OwnersAppID: ownersApp.ID,
+			Branches:    []string{"main", "release-*", "!release-1.0"},
+			SweepQueued: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fc.dequeued) != 2 || fc.dequeued[0] != "PR_1" || fc.dequeued[1] != "PR_2" {
+			t.Fatalf("expected PR_1 and PR_2 dequeued, got dequeued=%v acts=%+v", fc.dequeued, acts)
+		}
+		if len(fc.enqueued) != 0 {
+			t.Fatalf("expected sweep-queued never to enqueue, got %v", fc.enqueued)
+		}
+		if _, err := Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", OwnersAppID: 777, PRNumber: 1, SweepQueued: true,
+		}); err == nil {
+			t.Fatal("expected SweepQueued with PRNumber to fail")
 		}
 	})
 }

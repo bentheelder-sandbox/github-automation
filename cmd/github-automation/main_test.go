@@ -139,6 +139,8 @@ func TestRecordedEventReplay(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":902,"issue_url":"https://api.github.com/repos/agent-substrate/substrate/issues/99","body":"/enqueue","user":{"id":20,"login":"netowner","type":"User"}}`))
 		case r.URL.Path == "/repos/agent-substrate/substrate/issues/comments/903" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"id":903,"issue_url":"https://api.github.com/repos/agent-substrate/substrate/issues/42","body":"/enqueue","user":{"id":30,"login":"outsider","type":"User"}}`))
+		case r.URL.Path == "/repos/agent-substrate/substrate/issues/comments/999" && r.Method == http.MethodGet:
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
 			http.NotFound(w, r)
@@ -274,9 +276,26 @@ func TestRecordedEventReplay(t *testing.T) {
 			{"merge-queue", "--event-path=", "--pr=42", "--head-sha=forksha42", "--comment-id=901", "--owners-app-id=888"},
 			{"merge-queue", "--event-path=", "--pr=42", "--comment-id=901", "--dequeue=true", "--owners-app-id=888"},
 			{"merge-queue", "--event-path=", "--pr=42", "--comment-id=-1", "--owners-app-id=888"},
+			{"merge-queue", "--event-path=", "--pr=42", "--comment-id=999", "--owners-app-id=888"},
+			{"merge-queue", "--event-path=", "--sweep-queued", "--pr=42", "--owners-app-id=888"},
 		} {
 			if err := run(context.Background(), args, &out, &errBuf); err == nil {
 				t.Errorf("expected %v to fail", args)
+			}
+		}
+		t.Setenv("GITHUB_EVENT_NAME", "issue_comment")
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--pr=42", "--comment-id=901", "--owners-app-id=888"}, &out, &errBuf); err == nil {
+			t.Fatal("expected --comment-id with GITHUB_EVENT_NAME=issue_comment to fail")
+		}
+		for _, raw := range []string{
+			"",
+			"http://api.github.com/repos/o/r/issues/42",
+			"https://api.github.com/repos/other/r/issues/42",
+			"https://api.github.com/repos/o/r/issues/42?x=1",
+			"https://api.github.com/repos/o/r/issues/42#frag",
+		} {
+			if commentMatchesIssue(raw, "o", "r", 42) {
+				t.Errorf("expected commentMatchesIssue(%q) to be false", raw)
 			}
 		}
 	})
