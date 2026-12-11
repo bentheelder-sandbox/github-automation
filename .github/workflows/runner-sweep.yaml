@@ -13,7 +13,8 @@
 # limitations under the License.
 
 # Reusable workflow executed inside an organization's locked-down automation-runner
-# repository to periodically sweep all repositories listed in repos.json.
+# repository to periodically sweep all repositories listed in repos.json and
+# dequeue queued PRs whose OWNERS approval or hold state changed.
 name: runner-sweep
 on:
   workflow_call:
@@ -23,15 +24,19 @@ on:
         type: string
         default: agent-substrate/github-automation
       automation_ref:
-        description: 40-character commit SHA or v-prefixed tag of github-automation
+        description: 40-character lowercase commit SHA of github-automation
         type: string
         required: true
       owners_environment:
         description: environment holding OWNERS_BOT_CLIENT_ID and OWNERS_BOT_PRIVATE_KEY
         type: string
         default: owners-bot
+      merge_environment:
+        description: environment holding MERGE_BOT_CLIENT_ID and MERGE_BOT_PRIVATE_KEY
+        type: string
+        default: merge-bot
       since:
-        description: lookback duration for sweep (0s for full sweep)
+        description: lookback duration for sweep (0s for full sweep, or positive s/m/h up to 24h)
         type: string
         default: 45m
 
@@ -39,16 +44,19 @@ permissions: {}
 
 jobs:
   list:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       repos: ${{ steps.read.outputs.repos }}
+      runner_sha: ${{ steps.read.outputs.runner_sha }}
       automation_repo: ${{ steps.read.outputs.automation_repo }}
       checkout_ref: ${{ steps.read.outputs.checkout_ref }}
+      since: ${{ steps.read.outputs.since }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           persist-credentials: false
       - name: Validate inputs and read repos.json
         id: read
@@ -56,6 +64,8 @@ jobs:
           AUTOMATION_REPO: ${{ inputs.automation_repo }}
           AUTOMATION_REF: ${{ inputs.automation_ref }}
           OWNERS_ENV: ${{ inputs.owners_environment }}
+          MERGE_ENV: ${{ inputs.merge_environment }}
+          SINCE: ${{ inputs.since }}
           SELF_REPO: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
@@ -63,45 +73,63 @@ jobs:
             >&2 echo "invalid automation_repo"
             exit 1
           fi
-          if [[ "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-            checkout_ref="${AUTOMATION_REF}"
-          elif [[ "${AUTOMATION_REF}" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
-            checkout_ref="refs/tags/${AUTOMATION_REF}"
-          else
-            >&2 echo "invalid automation_ref"
+          if [[ ! "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            >&2 echo "invalid automation_ref: expected 40-character lowercase commit SHA"
             exit 1
           fi
-          if [[ -z "${OWNERS_ENV}" || "${OWNERS_ENV}" =~ [[:space:]] ]]; then
-            >&2 echo "invalid owners_environment"
+          if [[ -z "${OWNERS_ENV}" || "${OWNERS_ENV}" =~ [[:space:]] || -z "${MERGE_ENV}" || "${MERGE_ENV}" =~ [[:space:]] ]]; then
+            >&2 echo "invalid environment name"
+            exit 1
+          fi
+          if [[ "${SINCE}" == "0s" ]]; then
+            :
+          elif [[ "${SINCE}" =~ ^([1-9][0-9]*)([smh])$ ]]; then
+            val="${BASH_REMATCH[1]}"
+            unit="${BASH_REMATCH[2]}"
+            max=86400
+            case "${unit}" in
+              m) max=1440 ;;
+              h) max=24 ;;
+            esac
+            if (( ${#val} > 5 || 10#${val} > max )); then
+              >&2 echo "invalid since: exceeds 24h cap"
+              exit 1
+            fi
+          else
+            >&2 echo "invalid since: expected 0s or positive duration in s, m, or h"
             exit 1
           fi
           repos="$(jq -ce --arg self "${SELF_REPO}" '
-            def non_empty_line: type == "string" and length > 0 and (test("[\r\n]") | not);
+            def non_empty_line: type == "string" and test("[^[:space:]]") and (test("[\r\n]") | not);
+            def allowed_keys: ["auto_merge", "branches", "check_name", "default_branch", "hold_label", "merge_method", "owners_app_id"];
             select(type == "object")
-            | to_entries as $entries
-            | $entries
-            | map(
-                select(
-                  (.key | test("^[A-Za-z0-9._-]+$") and . != $self and . != "github-admin")
-                  and (.value | type == "object"
-                    and (.branches | non_empty_line)
-                    and (.hold_label | non_empty_line)
-                    and (.check_name | non_empty_line)
-                    and (.owners_app_id | type == "string" and test("^[1-9][0-9]*$")))
-                )
-              )
-            | select(length == ($entries | length))
+            | to_entries
+            | select(all(
+                (.key | test("\\A[A-Za-z0-9._-]+\\z") and . != "." and . != ".." and . != $self and . != "github-admin" and . != "github-automation")
+                and (.value | type == "object"
+                  and (keys | sort == allowed_keys)
+                  and (.branches | non_empty_line)
+                  and (.default_branch | non_empty_line and (test("[[:space:]]") | not))
+                  and (.hold_label | non_empty_line)
+                  and (.check_name | non_empty_line)
+                  and (.owners_app_id | type == "string" and test("\\A[1-9][0-9]*\\z"))
+                  and (.auto_merge | type == "boolean")
+                  and (.merge_method | . == "SQUASH" or . == "MERGE" or . == "REBASE"))
+              ))
             | map(.key)
           ' repos.json)"
+          runner_sha="$(git rev-parse HEAD)"
           {
             printf 'repos=%s\n' "${repos}"
+            printf 'runner_sha=%s\n' "${runner_sha}"
             printf 'automation_repo=%s\n' "${AUTOMATION_REPO}"
-            printf 'checkout_ref=%s\n' "${checkout_ref}"
+            printf 'checkout_ref=%s\n' "${AUTOMATION_REF}"
+            printf 'since=%s\n' "${SINCE}"
           } >> "${GITHUB_OUTPUT}"
 
   sweep:
     needs: list
-    if: needs.list.outputs.repos != '[]'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.list.result == 'success' && needs.list.outputs.repos != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -117,6 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.list.outputs.runner_sha }}
           persist-credentials: false
           path: runner
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,10 +178,10 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
-          SINCE: ${{ inputs.since }}
+          SINCE: ${{ needs.list.outputs.since }}
         run: |
           set -euo pipefail
-          cfg="$(jq -c --arg r "${REPO}" '.[$r]' runner/repos.json)"
+          cfg="$(jq -ce --arg r "${REPO}" '.[$r]' runner/repos.json)"
           exec "${RUNNER_TEMP}/github-automation" owners-check \
             --event-path= \
             "--repo=${OWNER}/${REPO}" \
@@ -162,3 +191,70 @@ jobs:
             "--owners-app-id=$(jq -r '.owners_app_id' <<<"${cfg}")" \
             --sweep \
             "--since=${SINCE}"
+
+  dequeue-queued:
+    needs: [list, sweep]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.list.result == 'success' && needs.list.outputs.repos != '[]' && needs.sweep.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: mq-${{ matrix.repo }}-sweep
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJson(needs.list.outputs.repos) }}
+    environment:
+      name: ${{ inputs.merge_environment }}
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.list.outputs.runner_sha }}
+          persist-credentials: false
+          path: runner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.list.outputs.automation_repo }}
+          ref: ${{ needs.list.outputs.checkout_ref }}
+          persist-credentials: false
+          path: automation
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: automation/go.mod
+          cache: false
+      - name: Build github-automation
+        working-directory: automation
+        run: go build -o "${RUNNER_TEMP}/github-automation" ./cmd/github-automation
+      - name: Mint single-repo merge-bot token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.MERGE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.MERGE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.repo }}
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-merge-queues: write
+          permission-pull-requests: write
+      - name: Dequeue ineligible queued PRs
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          cfg="$(jq -ce --arg r "${REPO}" '.[$r]' runner/repos.json)"
+          exec "${RUNNER_TEMP}/github-automation" merge-queue \
+            --event-path= \
+            "--repo=${OWNER}/${REPO}" \
+            "--branches=$(jq -r '.branches' <<<"${cfg}")" \
+            "--default-branch=$(jq -r '.default_branch' <<<"${cfg}")" \
+            "--hold-label=$(jq -r '.hold_label' <<<"${cfg}")" \
+            "--check-name=$(jq -r '.check_name' <<<"${cfg}")" \
+            "--owners-app-id=$(jq -r '.owners_app_id' <<<"${cfg}")" \
+            "--auto-merge=$(jq -r '.auto_merge' <<<"${cfg}")" \
+            "--merge-method=$(jq -r '.merge_method' <<<"${cfg}")" \
+            --sweep-queued

@@ -24,7 +24,7 @@ on:
         type: string
         default: agent-substrate/github-automation
       automation_ref:
-        description: 40-character commit SHA or v-prefixed tag of github-automation
+        description: 40-character lowercase commit SHA of github-automation
         type: string
         required: true
       owners_environment:
@@ -45,10 +45,6 @@ on:
         required: true
       head_sha:
         description: pull request head SHA (40 lowercase hex)
-        type: string
-        default: ""
-      before_sha:
-        description: previous pull request head SHA on synchronize (40 lowercase hex)
         type: string
         default: ""
       pr:
@@ -72,7 +68,7 @@ permissions: {}
 
 jobs:
   resolve:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -81,7 +77,6 @@ jobs:
       mode: ${{ steps.validate.outputs.mode }}
       repo: ${{ steps.validate.outputs.repo }}
       head_sha: ${{ steps.validate.outputs.head_sha }}
-      before_sha: ${{ steps.validate.outputs.before_sha }}
       pr: ${{ steps.validate.outputs.pr }}
       comment_id: ${{ steps.validate.outputs.comment_id }}
       base_ref: ${{ steps.validate.outputs.base_ref }}
@@ -99,6 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           persist-credentials: false
       - name: Validate dispatch inputs against repos.json
         id: validate
@@ -111,7 +107,6 @@ jobs:
           MODE: ${{ inputs.mode }}
           REPO: ${{ inputs.repo }}
           HEAD_SHA: ${{ inputs.head_sha }}
-          BEFORE_SHA: ${{ inputs.before_sha }}
           PR: ${{ inputs.pr }}
           COMMENT_ID: ${{ inputs.comment_id }}
           BASE_REF: ${{ inputs.base_ref }}
@@ -122,28 +117,20 @@ jobs:
             >&2 echo "invalid automation_repo"
             exit 1
           fi
-          if [[ "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-            checkout_ref="${AUTOMATION_REF}"
-          elif [[ "${AUTOMATION_REF}" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
-            checkout_ref="refs/tags/${AUTOMATION_REF}"
-          else
-            >&2 echo "invalid automation_ref"
+          if [[ ! "${AUTOMATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            >&2 echo "invalid automation_ref: expected 40-character lowercase commit SHA"
             exit 1
           fi
           if [[ -z "${OWNERS_ENV}" || "${OWNERS_ENV}" =~ [[:space:]] || -z "${MERGE_ENV}" || "${MERGE_ENV}" =~ [[:space:]] ]]; then
             >&2 echo "invalid environment name"
             exit 1
           fi
-          if [[ ! "${REPO}" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "${REPO}" == "${SELF_REPO}" ]] || [[ "${REPO}" == "github-admin" ]] || ! jq -e --arg r "${REPO}" 'type == "object" and has($r)' repos.json >/dev/null; then
+          if [[ ! "${REPO}" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "${REPO}" == "." ]] || [[ "${REPO}" == ".." ]] || [[ "${REPO}" == "${SELF_REPO}" ]] || [[ "${REPO}" == "github-admin" ]] || [[ "${REPO}" == "github-automation" ]]; then
             >&2 echo "repository is not allowlisted"
             exit 1
           fi
           if [[ -n "${HEAD_SHA}" && ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             >&2 echo "invalid head_sha"
-            exit 1
-          fi
-          if [[ -n "${BEFORE_SHA}" && ! "${BEFORE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-            >&2 echo "invalid before_sha"
             exit 1
           fi
           if [[ -n "${PR}" && ! "${PR}" =~ ^[1-9][0-9]*$ ]]; then
@@ -159,7 +146,7 @@ jobs:
             exit 1
           fi
           if [[ -n "${BASE_REF}" ]]; then
-            if [[ ! "${BASE_REF}" =~ ^(refs/heads/)?[A-Za-z0-9._/-]+$ ]] || [[ "${BASE_REF}" == *".."* ]] || [[ "${BASE_REF}" == *"//"* ]] || [[ "${BASE_REF}" == */ ]] || [[ "${BASE_REF}" == *.lock ]]; then
+            if [[ ! "${BASE_REF}" =~ ^(refs/heads/)?[A-Za-z0-9._/-]+$ ]] || [[ "${BASE_REF}" == /* ]] || [[ "${BASE_REF}" == *".."* ]] || [[ "/${BASE_REF}/" == */./* ]] || [[ "${BASE_REF}" == *"//"* ]] || [[ "${BASE_REF}" == */ ]] || [[ "${BASE_REF}" == *.lock ]]; then
               >&2 echo "invalid base_ref"
               exit 1
             fi
@@ -179,7 +166,6 @@ jobs:
               key="${REPO}-${HEAD_SHA}"
               ;;
             merge-queue)
-              test -z "${BEFORE_SHA}"
               test -z "${BASE_REF}"
               test -z "${MG_HEAD}"
               if [[ -n "${COMMENT_ID}" ]]; then
@@ -199,7 +185,6 @@ jobs:
               test -n "${BASE_REF}"
               test -n "${MG_HEAD}"
               test -z "${HEAD_SHA}"
-              test -z "${BEFORE_SHA}"
               test -z "${PR}"
               test -z "${COMMENT_ID}"
               run_owners=true
@@ -207,12 +192,12 @@ jobs:
               ;;
             sweep)
               test -z "${HEAD_SHA}"
-              test -z "${BEFORE_SHA}"
               test -z "${PR}"
               test -z "${COMMENT_ID}"
               test -z "${BASE_REF}"
               test -z "${MG_HEAD}"
               run_owners=true
+              run_mq=true
               key="${REPO}-sweep"
               ;;
             *)
@@ -221,26 +206,28 @@ jobs:
               ;;
           esac
           cfg="$(jq -ce --arg r "${REPO}" '
-            def non_empty_line: type == "string" and length > 0 and (test("[\r\n]") | not);
-            .[$r]
+            def non_empty_line: type == "string" and test("[^[:space:]]") and (test("[\r\n]") | not);
+            def allowed_keys: ["auto_merge", "branches", "check_name", "default_branch", "hold_label", "merge_method", "owners_app_id"];
+            select(type == "object" and has($r))
+            | .[$r]
             | select(
                 type == "object"
+                and (keys | sort == allowed_keys)
                 and (.branches | non_empty_line)
                 and (.default_branch | non_empty_line and (test("[[:space:]]") | not))
                 and (.hold_label | non_empty_line)
                 and (.check_name | non_empty_line)
-                and (.owners_app_id | type == "string" and test("^[1-9][0-9]*$"))
+                and (.owners_app_id | type == "string" and test("\\A[1-9][0-9]*\\z"))
                 and (.auto_merge | type == "boolean")
                 and (.merge_method | . == "SQUASH" or . == "MERGE" or . == "REBASE")
               )
           ' repos.json)"
           {
             printf 'automation_repo=%s\n' "${AUTOMATION_REPO}"
-            printf 'checkout_ref=%s\n' "${checkout_ref}"
+            printf 'checkout_ref=%s\n' "${AUTOMATION_REF}"
             printf 'mode=%s\n' "${MODE}"
             printf 'repo=%s\n' "${REPO}"
             printf 'head_sha=%s\n' "${HEAD_SHA}"
-            printf 'before_sha=%s\n' "${BEFORE_SHA}"
             printf 'pr=%s\n' "${PR}"
             printf 'comment_id=%s\n' "${COMMENT_ID}"
             printf 'base_ref=%s\n' "${BASE_REF}"
@@ -259,7 +246,7 @@ jobs:
 
   owners-check:
     needs: resolve
-    if: needs.resolve.outputs.run_owners == 'true'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.resolve.result == 'success' && needs.resolve.outputs.run_owners == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -298,7 +285,6 @@ jobs:
           TARGET_REPO: ${{ github.repository_owner }}/${{ needs.resolve.outputs.repo }}
           MODE: ${{ needs.resolve.outputs.mode }}
           HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
-          BEFORE_SHA: ${{ needs.resolve.outputs.before_sha }}
           BASE_REF: ${{ needs.resolve.outputs.base_ref }}
           MG_HEAD: ${{ needs.resolve.outputs.merge_group_head }}
           BRANCHES: ${{ needs.resolve.outputs.branches }}
@@ -317,12 +303,7 @@ jobs:
           )
           case "${MODE}" in
             reconcile)
-              rc=0
-              "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--head-sha=${HEAD_SHA}" || rc=$?
-              if [[ -n "${BEFORE_SHA}" && "${BEFORE_SHA}" != "${HEAD_SHA}" ]]; then
-                "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--head-sha=${BEFORE_SHA}" || rc=$?
-              fi
-              exit "${rc}"
+              exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--head-sha=${HEAD_SHA}"
               ;;
             merge-group)
               exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" "--base-ref=${BASE_REF}" "--merge-group-head=${MG_HEAD}"
@@ -330,11 +311,15 @@ jobs:
             sweep)
               exec "${RUNNER_TEMP}/github-automation" owners-check "${common[@]}" --sweep --since=0s
               ;;
+            *)
+              >&2 echo "unsupported mode"
+              exit 1
+              ;;
           esac
 
   merge-queue:
     needs: [resolve, owners-check]
-    if: ${{ !cancelled() && needs.resolve.outputs.run_merge_queue == 'true' && needs.owners-check.result != 'cancelled' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.resolve.result == 'success' && needs.resolve.outputs.run_merge_queue == 'true' && needs.owners-check.result != 'cancelled' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -372,8 +357,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: ${{ github.repository_owner }}/${{ needs.resolve.outputs.repo }}
+          MODE: ${{ needs.resolve.outputs.mode }}
           HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
-          BEFORE_SHA: ${{ needs.resolve.outputs.before_sha }}
           PR: ${{ needs.resolve.outputs.pr }}
           COMMENT_ID: ${{ needs.resolve.outputs.comment_id }}
           BRANCHES: ${{ needs.resolve.outputs.branches }}
@@ -396,12 +381,10 @@ jobs:
             "--auto-merge=${AUTO_MERGE}"
             "--merge-method=${MERGE_METHOD}"
           )
+          if [[ "${MODE}" == "sweep" ]]; then
+            exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" --sweep-queued
+          fi
           if [[ -n "${COMMENT_ID}" ]]; then
             exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--pr=${PR}" "--comment-id=${COMMENT_ID}"
           fi
-          rc=0
-          "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--head-sha=${HEAD_SHA}" || rc=$?
-          if [[ -n "${BEFORE_SHA}" && "${BEFORE_SHA}" != "${HEAD_SHA}" ]]; then
-            "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--head-sha=${BEFORE_SHA}" || rc=$?
-          fi
-          exit "${rc}"
+          exec "${RUNNER_TEMP}/github-automation" merge-queue "${args[@]}" "--head-sha=${HEAD_SHA}"

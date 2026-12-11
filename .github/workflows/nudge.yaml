@@ -57,7 +57,7 @@ jobs:
           RUNNER_REF: ${{ inputs.runner_ref }}
         run: |
           set -euo pipefail
-          if [[ ! "${RUNNER_REPO}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          if [[ ! "${RUNNER_REPO}" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "${RUNNER_REPO}" == "." ]] || [[ "${RUNNER_REPO}" == ".." ]]; then
             >&2 echo "invalid runner_repo"
             exit 1
           fi
@@ -65,7 +65,7 @@ jobs:
             >&2 echo "invalid runner_workflow"
             exit 1
           fi
-          if [[ ! "${RUNNER_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${RUNNER_REF}" == *".."* ]]; then
+          if [[ ! "${RUNNER_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${RUNNER_REF}" == /* ]] || [[ "${RUNNER_REF}" == *".."* ]] || [[ "/${RUNNER_REF}/" == */./* ]]; then
             >&2 echo "invalid runner_ref"
             exit 1
           fi
@@ -105,46 +105,62 @@ jobs:
           MG_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          mode=""
-          head_sha=""
-          before_sha=""
-          pr=""
-          comment_id=""
-          base_ref=""
-          mg_head=""
+          dispatch() {
+            local mode="$1" head_sha="$2" pr="$3" comment_id="$4" base_ref="$5" mg_head="$6"
+            local payload
+            payload="$(jq -n \
+              --arg ref "${RUNNER_REF}" \
+              --arg mode "${mode}" \
+              --arg repo "${REPO}" \
+              --arg head_sha "${head_sha}" \
+              --arg pr "${pr}" \
+              --arg comment_id "${comment_id}" \
+              --arg base_ref "${base_ref}" \
+              --arg mg_head "${mg_head}" \
+              '{ref: $ref, inputs: {mode: $mode, repo: $repo, head_sha: $head_sha, pr: $pr, comment_id: $comment_id, base_ref: $base_ref, merge_group_head: $mg_head}}')"
+            gh api --method POST "repos/${OWNER}/${RUNNER_REPO}/actions/workflows/${RUNNER_WORKFLOW}/dispatches" --input - <<<"${payload}"
+          }
+          is_ci_workflow() {
+            local target="$1" entry
+            [[ -n "${target}" ]] || return 1
+            IFS=',' read -r -a entries <<<"${CI_WORKFLOWS}"
+            for entry in "${entries[@]}"; do
+              entry="${entry#"${entry%%[![:space:]]*}"}"
+              entry="${entry%"${entry##*[![:space:]]}"}"
+              if [[ -n "${entry}" && "${entry}" == "${target}" ]]; then
+                return 0
+              fi
+            done
+            return 1
+          }
           case "${EVENT_NAME}" in
             merge_group)
-              mode="merge-group"
-              base_ref="${MG_BASE}"
-              mg_head="${MG_HEAD}"
+              dispatch "merge-group" "" "" "" "${MG_BASE}" "${MG_HEAD}"
               ;;
             push)
-              mode="sweep"
+              dispatch "sweep" "" "" "" "" ""
               ;;
             issue_comment)
               if [[ "${IS_PR_COMMENT}" != "true" || "${ACTION}" != "created" ]]; then
                 exit 0
               fi
-              mode="merge-queue"
-              pr="${PR_NUM}"
-              comment_id="${COMMENT_ID}"
+              dispatch "merge-queue" "" "${PR_NUM}" "${COMMENT_ID}" "" ""
               ;;
             workflow_run)
-              head_sha="${WR_HEAD}"
-              if [[ ",${CI_WORKFLOWS}," == *",${WR_PATH},"* ]]; then
-                mode="merge-queue"
+              if is_ci_workflow "${WR_PATH}"; then
+                dispatch "merge-queue" "${WR_HEAD}" "" "" "" ""
               else
-                mode="reconcile"
+                dispatch "reconcile" "${WR_HEAD}" "" "" "" ""
               fi
               ;;
             pull_request_target)
-              head_sha="${PR_HEAD}"
               if [[ "${ACTION}" == "ready_for_review" || "${ACTION}" == "converted_to_draft" ]]; then
-                mode="merge-queue"
+                dispatch "merge-queue" "${PR_HEAD}" "" "" "" ""
               else
-                mode="reconcile"
-                if [[ "${ACTION}" == "synchronize" ]]; then
-                  before_sha="${PR_BEFORE}"
+                dispatch "reconcile" "${PR_HEAD}" "" "" "" ""
+                # dispatch the prior head SHA separately so each SHA serializes in its own concurrency group
+                if [[ "${ACTION}" == "synchronize" && -n "${PR_BEFORE}" && "${PR_BEFORE}" != "${PR_HEAD}" ]]; then
+                  dispatch "reconcile" "${PR_BEFORE}" "" "" "" ""
                 fi
               fi
               ;;
@@ -153,15 +169,3 @@ jobs:
               exit 1
               ;;
           esac
-          payload="$(jq -n \
-            --arg ref "${RUNNER_REF}" \
-            --arg mode "${mode}" \
-            --arg repo "${REPO}" \
-            --arg head_sha "${head_sha}" \
-            --arg before_sha "${before_sha}" \
-            --arg pr "${pr}" \
-            --arg comment_id "${comment_id}" \
-            --arg base_ref "${base_ref}" \
-            --arg mg_head "${mg_head}" \
-            '{ref: $ref, inputs: {mode: $mode, repo: $repo, head_sha: $head_sha, before_sha: $before_sha, pr: $pr, comment_id: $comment_id, base_ref: $base_ref, merge_group_head: $mg_head}}')"
-          gh api --method POST "repos/${OWNER}/${RUNNER_REPO}/actions/workflows/${RUNNER_WORKFLOW}/dispatches" --input - <<<"${payload}"
