@@ -14,6 +14,7 @@ Admin-only repository and org settings (such as per-branch merge queue rulesets 
 
 ## Documentation
 
+- [docs/using.md](docs/using.md): contributor, reviewer, and approver guide for pull requests, reviews, holds, and slash commands.
 - [docs/pr-gate.md](docs/pr-gate.md): issue-linking keywords, exemptions, dry-run and closing behavior.
 - [docs/owners.md](docs/owners.md): `OWNERS` syntax, inheritance, review rules, Check Run states, and `merge_group` verification.
 - [docs/merge-queue.md](docs/merge-queue.md): reconciliation, shared head SHAs, queued sweeps, hold handling, and fork workflow caveats.
