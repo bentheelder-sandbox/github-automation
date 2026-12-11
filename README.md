@@ -18,7 +18,7 @@ Admin-only repository and org settings (such as per-branch merge queue rulesets 
 - [docs/owners.md](docs/owners.md): `OWNERS` syntax, inheritance, review rules, Check Run states, and `merge_group` verification.
 - [docs/merge-queue.md](docs/merge-queue.md): reconciliation, shared head SHAs, queued sweeps, hold handling, and fork workflow caveats.
 - [docs/commands.md](docs/commands.md): `/retest`, `/ok-to-test`, and `/enqueue` parsing and authorization.
-- [docs/workflows.md](docs/workflows.md): doorbell architecture, pinning, release verification, environments and secrets, `repos.json`, sweeps, and Actions constraints.
+- [docs/workflows.md](docs/workflows.md): doorbell architecture, pinning, release verification, releasing and upgrading, environments and secrets, `repos.json`, sweeps, and Actions constraints.
 
 ## Local Usage
 
