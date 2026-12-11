@@ -20,25 +20,59 @@ import (
 	"testing"
 )
 
-func TestParse(t *testing.T) {
-	repos, err := Parse([]byte(`{
-		"test-repo": {"branches": "main,release-*,!release-1.0"},
-		"auto-repo": {"branches": "main", "default_branch": "trunk", "auto_merge": true, "merge_method": "REBASE"}
+func TestParseAndSelectRepos(t *testing.T) {
+	cfg, err := Parse([]byte(`{
+		"default": {"branches": "main"},
+		"exclude": ["substrate", "tmp-repo"],
+		"repos": {
+			"test-repo": {"branches": "main,release-*,!release-1.0"},
+			"auto-repo": {"branches": "main", "default_branch": "trunk", "auto_merge": true, "merge_method": "REBASE"}
+		}
 	}`), "automation-runner")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	got := repos["test-repo"]
-	if got.Branches != "main,release-*,!release-1.0" || got.DefaultBranch != "main" || got.AutoMerge || got.MergeMethod != "SQUASH" {
-		t.Fatalf("unexpected test-repo defaults: %+v", got)
+	if cfg.Default.Branches != "main" || cfg.Default.DefaultBranch != "main" || cfg.Default.AutoMerge || cfg.Default.MergeMethod != "SQUASH" {
+		t.Fatalf("unexpected default config: %+v", cfg.Default)
 	}
-	if names := SortedRepos(repos); strings.Join(names, ",") != "auto-repo,test-repo" {
-		t.Fatalf("unexpected sorted repos: %v", names)
+	got := cfg.Repos["test-repo"]
+	if got.Branches != "main,release-*,!release-1.0" || got.DefaultBranch != "main" || got.AutoMerge || got.MergeMethod != "SQUASH" {
+		t.Fatalf("unexpected test-repo override: %+v", got)
+	}
+	selected, err := SelectRepos(cfg, "automation-runner", []string{
+		"new-repo",
+		"test-repo",
+		"Substrate",
+		"tmp-repo",
+		"automation-runner",
+		"GitHub-Admin",
+		"github-automation",
+		"auto-repo",
+	})
+	if err != nil {
+		t.Fatalf("SelectRepos failed: %v", err)
+	}
+	if strings.Join(selected, ",") != "auto-repo,new-repo,test-repo" {
+		t.Fatalf("unexpected selected repos: %v", selected)
 	}
 
-	empty, err := Parse([]byte(`{}`), "automation-runner")
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("expected empty object to succeed, got %v err=%v", empty, err)
+	minimal, err := Parse([]byte(`{"default": {"branches": "main"}}`), "automation-runner")
+	if err != nil {
+		t.Fatalf("expected default-only config to succeed: %v", err)
+	}
+	empty, err := SelectRepos(minimal, "automation-runner", nil)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %#v err=%v", empty, err)
+	}
+
+	if _, err := SelectRepos(cfg, "automation-runner", []string{"Test-Repo"}); err == nil {
+		t.Fatal("expected error for candidate casing mismatch with repos override")
+	}
+	if _, err := SelectRepos(cfg, "automation-runner", []string{"dup", "Dup"}); err == nil {
+		t.Fatal("expected error for duplicate candidate repositories")
+	}
+	if _, err := SelectRepos(cfg, "automation-runner", []string{"bad/name"}); err == nil {
+		t.Fatal("expected error for malformed candidate repository")
 	}
 
 	invalid := []struct {
@@ -47,41 +81,59 @@ func TestParse(t *testing.T) {
 	}{
 		{"null root", `null`},
 		{"array root", `[]`},
-		{"trailing token", `{} {}`},
-		{"null entry", `{"r": null}`},
-		{"unknown field", `{"r": {"branches": "main", "extra": 1}}`},
-		{"missing branches", `{"r": {}}`},
-		{"blank branches", `{"r": {"branches": "   "}}`},
-		{"newline branches", `{"r": {"branches": "main\n"}}`},
-		{"invalid branch glob", `{"r": {"branches": "[unclosed"}}`},
-		{"exclude-only branches", `{"r": {"branches": "!release-1.0"}}`},
-		{"empty branch element", `{"r": {"branches": "main,"}}`},
-		{"empty default_branch", `{"r": {"branches": "main", "default_branch": ""}}`},
-		{"whitespace default_branch", `{"r": {"branches": "main", "default_branch": "main branch"}}`},
-		{"invalid merge_method", `{"r": {"branches": "main", "merge_method": "FAST"}}`},
-		{"empty merge_method", `{"r": {"branches": "main", "merge_method": ""}}`},
-		{"self repo", `{"automation-runner": {"branches": "main"}}`},
-		{"self repo mixed case", `{"Automation-Runner": {"branches": "main"}}`},
-		{"github-admin", `{"github-admin": {"branches": "main"}}`},
-		{"github-admin mixed case", `{"GitHub-Admin": {"branches": "main"}}`},
-		{"github-automation", `{"github-automation": {"branches": "main"}}`},
-		{"dot repo", `{".": {"branches": "main"}}`},
-		{"dotdot repo", `{"..": {"branches": "main"}}`},
-		{"newline repo", `{"r\n": {"branches": "main"}}`},
-		{"slash repo", `{"o/r": {"branches": "main"}}`},
-		{"duplicate repo", `{"r": {"branches": "main"}, "r": {"branches": "main"}}`},
-		{"case-conflicting repo", `{"Repo": {"branches": "main"}, "repo": {"branches": "main"}}`},
-		{"duplicate inner key", `{"r": {"branches": "main", "branches": "release-*"}}`},
-		{"case-folded inner key", `{"r": {"Branches": "main"}}`},
-		{"shadowed case-folded inner key", `{"r": {"branches": "main", "BRANCHES": "release-*"}}`},
-		{"explicit null default_branch", `{"r": {"branches": "main", "default_branch": null}}`},
-		{"explicit null auto_merge", `{"r": {"branches": "main", "auto_merge": null}}`},
-		{"explicit null merge_method", `{"r": {"branches": "main", "merge_method": null}}`},
-		{"default_branch with refs prefix", `{"r": {"branches": "main", "default_branch": "refs/heads/main"}}`},
-		{"escape control char in branches", "{\"r\": {\"branches\": \"main\\u001b\"}}"},
-		{"del control char in branches", "{\"r\": {\"branches\": \"main\\u007f\"}}"},
-		{"bidi override in branches", "{\"r\": {\"branches\": \"main\\u202e\"}}"},
-		{"nested object field", `{"r": {"branches": {}}}`},
+		{"empty root missing default", `{}`},
+		{"legacy flat map", `{"r": {"branches": "main"}}`},
+		{"trailing token", `{"default": {"branches": "main"}} {}`},
+		{"null default", `{"default": null}`},
+		{"case-folded default", `{"Default": {"branches": "main"}}`},
+		{"duplicate top-level key", `{"default": {"branches": "main"}, "default": {"branches": "main"}}`},
+		{"unknown top-level key", `{"default": {"branches": "main"}, "extra": {}}`},
+		{"null exclude", `{"default": {"branches": "main"}, "exclude": null}`},
+		{"object exclude", `{"default": {"branches": "main"}, "exclude": {}}`},
+		{"non-string exclude entry", `{"default": {"branches": "main"}, "exclude": [1]}`},
+		{"null exclude entry", `{"default": {"branches": "main"}, "exclude": [null]}`},
+		{"duplicate exclude entry", `{"default": {"branches": "main"}, "exclude": ["Repo", "repo"]}`},
+		{"self repo in exclude", `{"default": {"branches": "main"}, "exclude": ["Automation-Runner"]}`},
+		{"github-admin in exclude", `{"default": {"branches": "main"}, "exclude": ["github-admin"]}`},
+		{"github-automation in exclude", `{"default": {"branches": "main"}, "exclude": ["github-automation"]}`},
+		{"slash repo in exclude", `{"default": {"branches": "main"}, "exclude": ["o/r"]}`},
+		{"null repos", `{"default": {"branches": "main"}, "repos": null}`},
+		{"array repos", `{"default": {"branches": "main"}, "repos": []}`},
+		{"overlap exclude and repos", `{"default": {"branches": "main"}, "exclude": ["substrate"], "repos": {"Substrate": {"branches": "main"}}}`},
+		{"null entry", `{"default": {"branches": "main"}, "repos": {"r": null}}`},
+		{"unknown field", `{"default": {"branches": "main", "extra": 1}}`},
+		{"missing branches", `{"default": {}}`},
+		{"blank branches", `{"default": {"branches": "   "}}`},
+		{"newline branches", `{"default": {"branches": "main\n"}}`},
+		{"invalid branch glob", `{"default": {"branches": "[unclosed"}}`},
+		{"exclude-only branches", `{"default": {"branches": "!release-1.0"}}`},
+		{"empty branch element", `{"default": {"branches": "main,"}}`},
+		{"empty default_branch", `{"default": {"branches": "main", "default_branch": ""}}`},
+		{"whitespace default_branch", `{"default": {"branches": "main", "default_branch": "main branch"}}`},
+		{"invalid merge_method", `{"default": {"branches": "main", "merge_method": "FAST"}}`},
+		{"empty merge_method", `{"default": {"branches": "main", "merge_method": ""}}`},
+		{"self repo in repos", `{"default": {"branches": "main"}, "repos": {"automation-runner": {"branches": "main"}}}`},
+		{"self repo mixed case", `{"default": {"branches": "main"}, "repos": {"Automation-Runner": {"branches": "main"}}}`},
+		{"github-admin in repos", `{"default": {"branches": "main"}, "repos": {"github-admin": {"branches": "main"}}}`},
+		{"github-admin mixed case", `{"default": {"branches": "main"}, "repos": {"GitHub-Admin": {"branches": "main"}}}`},
+		{"github-automation in repos", `{"default": {"branches": "main"}, "repos": {"github-automation": {"branches": "main"}}}`},
+		{"dot repo", `{"default": {"branches": "main"}, "repos": {".": {"branches": "main"}}}`},
+		{"dotdot repo", `{"default": {"branches": "main"}, "repos": {"..": {"branches": "main"}}}`},
+		{"newline repo", `{"default": {"branches": "main"}, "repos": {"r\n": {"branches": "main"}}}`},
+		{"slash repo", `{"default": {"branches": "main"}, "repos": {"o/r": {"branches": "main"}}}`},
+		{"duplicate repo", `{"default": {"branches": "main"}, "repos": {"r": {"branches": "main"}, "r": {"branches": "main"}}}`},
+		{"case-conflicting repo", `{"default": {"branches": "main"}, "repos": {"Repo": {"branches": "main"}, "repo": {"branches": "main"}}}`},
+		{"duplicate inner key", `{"default": {"branches": "main", "branches": "release-*"}}`},
+		{"case-folded inner key", `{"default": {"Branches": "main"}}`},
+		{"shadowed case-folded inner key", `{"default": {"branches": "main", "BRANCHES": "release-*"}}`},
+		{"explicit null default_branch", `{"default": {"branches": "main", "default_branch": null}}`},
+		{"explicit null auto_merge", `{"default": {"branches": "main", "auto_merge": null}}`},
+		{"explicit null merge_method", `{"default": {"branches": "main", "merge_method": null}}`},
+		{"default_branch with refs prefix", `{"default": {"branches": "main", "default_branch": "refs/heads/main"}}`},
+		{"escape control char in branches", "{\"default\": {\"branches\": \"main\\u001b\"}}"},
+		{"del control char in branches", "{\"default\": {\"branches\": \"main\\u007f\"}}"},
+		{"bidi override in branches", "{\"default\": {\"branches\": \"main\\u202e\"}}"},
+		{"nested object field", `{"default": {"branches": {}}}`},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +145,11 @@ func TestParse(t *testing.T) {
 }
 
 func TestResolve(t *testing.T) {
-	repos, err := Parse([]byte(`{"test-repo": {"branches": "main"}}`), "automation-runner")
+	cfg, err := Parse([]byte(`{
+		"default": {"branches": "main"},
+		"exclude": ["opted-out"],
+		"repos": {"test-repo": {"branches": "main,release-*"}}
+	}`), "automation-runner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +163,9 @@ func TestResolve(t *testing.T) {
 		key       string
 		wantPairs string
 	}{
-		{"reconcile", DispatchInput{Mode: "reconcile", Repo: "test-repo", HeadSHA: sha}, true, true, "test-repo-" + sha, "run_owners=true"},
+		{"reconcile override", DispatchInput{Mode: "reconcile", Repo: "test-repo", HeadSHA: sha}, true, true, "test-repo-" + sha, "branches=main,release-*"},
+		{"reconcile default", DispatchInput{Mode: "reconcile", Repo: "other", HeadSHA: sha}, true, true, "other-" + sha, "branches=main"},
+		{"reconcile default mixed case concurrency key", DispatchInput{Mode: "reconcile", Repo: "Other-Repo", HeadSHA: sha}, true, true, "other-repo-" + sha, "repo=Other-Repo"},
 		{"merge-queue sha", DispatchInput{Mode: "merge-queue", Repo: "test-repo", HeadSHA: sha}, false, true, "test-repo-" + sha, "run_merge_queue=true"},
 		{"merge-queue comment", DispatchInput{Mode: "merge-queue", Repo: "test-repo", PR: "12", CommentID: "99"}, false, true, "test-repo-pr-12", "comment_id=99"},
 		{"merge-group", DispatchInput{Mode: "merge-group", Repo: "test-repo", BaseRef: "refs/heads/main", MergeGroupHead: sha}, true, false, "test-repo-mg-" + sha, "base_ref=refs/heads/main"},
@@ -115,7 +173,7 @@ func TestResolve(t *testing.T) {
 	}
 	for _, tc := range valid {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := Resolve(repos, "automation-runner", tc.in)
+			res, err := Resolve(cfg, "automation-runner", tc.in)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -133,7 +191,11 @@ func TestResolve(t *testing.T) {
 	}
 
 	invalid := []DispatchInput{
-		{Mode: "reconcile", Repo: "other", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "opted-out", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "Opted-Out", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "automation-runner", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "GitHub-Admin", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "github-automation", HeadSHA: sha},
 		{Mode: "reconcile", Repo: "Test-Repo", HeadSHA: sha},
 		{Mode: "reconcile", Repo: "test-repo", HeadSHA: strings.Repeat("A", 40)},
 		{Mode: "reconcile", Repo: "test-repo", HeadSHA: sha, PR: "1"},
@@ -150,7 +212,7 @@ func TestResolve(t *testing.T) {
 		{Mode: "unknown", Repo: "test-repo"},
 	}
 	for i, in := range invalid {
-		if _, err := Resolve(repos, "automation-runner", in); err == nil {
+		if _, err := Resolve(cfg, "automation-runner", in); err == nil {
 			t.Errorf("case %d (%+v): expected error", i, in)
 		}
 	}

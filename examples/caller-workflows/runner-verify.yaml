@@ -36,7 +36,9 @@ jobs:
       - name: Validate workflow YAML and caller pins
         id: pins
         env:
-          EXPECTED_AUTOMATION_REPO: ${{ github.repository_owner }}/github-automation
+          # Additional orgs such as agent-substrate-plugins reuse agent-substrate/github-automation.
+          # Override only for a sandbox or fork org hosting its own releases.
+          EXPECTED_AUTOMATION_REPO: agent-substrate/github-automation
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "${GITHUB_OUTPUT}"

@@ -432,9 +432,16 @@ type Label struct {
 	Name string `json:"name"`
 }
 
-// Repository holds the full name attached to PR and workflow refs
+// Repository holds GitHub repository metadata from payloads and listing endpoints
 type Repository struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
 	FullName string `json:"full_name"`
+	Owner    struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+	Archived bool `json:"archived"`
+	Disabled bool `json:"disabled"`
 }
 
 // AutoMerge records GitHub auto-merge state from the pull request payload
@@ -624,6 +631,52 @@ type OpenPullRequestSummary struct {
 	BaseRefName string
 	UpdatedAt   time.Time
 	IsDraft     bool
+}
+
+// ListInstallationRepositories returns active repositories owned by owner in the current App installation
+func (c *Client) ListInstallationRepositories(ctx context.Context, owner string) ([]Repository, error) {
+	next := fmt.Sprintf("%s/installation/repositories?per_page=100", c.baseURL)
+	var all []Repository
+	const maxPages = 20
+	for page := 0; next != ""; page++ {
+		if page >= maxPages {
+			return nil, fmt.Errorf("pagination exceeded %d pages at %s", maxPages, next)
+		}
+		var resp struct {
+			Repositories []Repository `json:"repositories"`
+		}
+		hdr, err := c.doJSON(ctx, http.MethodGet, next, nil, &resp)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, resp.Repositories...)
+		next, err = parseNextLink(hdr.Get("Link"), c.baseURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return filterActiveOrgRepos(all, owner), nil
+}
+
+// ListOrgRepositories returns active repositories owned by org
+func (c *Client) ListOrgRepositories(ctx context.Context, org string) ([]Repository, error) {
+	u := fmt.Sprintf("%s/orgs/%s/repos?type=all&per_page=100", c.baseURL, url.PathEscape(org))
+	all, err := getPaginated[Repository](ctx, c, u, 20)
+	if err != nil {
+		return nil, err
+	}
+	return filterActiveOrgRepos(all, org), nil
+}
+
+func filterActiveOrgRepos(repos []Repository, owner string) []Repository {
+	out := make([]Repository, 0, len(repos))
+	for _, r := range repos {
+		if !strings.EqualFold(r.Owner.Login, owner) || r.Archived || r.Disabled {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // GitRef represents an entry returned by the Git matching-refs API

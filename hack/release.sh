@@ -17,7 +17,6 @@
 # updates automation-runner workflow pins, and purges superseded runner runs.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO="agent-substrate/github-automation"
 DEFAULT_REMOTE="upstream"
 
@@ -59,6 +58,17 @@ validate_sha() {
   local sha="$1"
   if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
     die "invalid commit SHA ${sha}: expected 40 lowercase hex characters"
+  fi
+}
+
+verify_commit_on_main() {
+  local repo="$1"
+  local sha="$2"
+  local cmp status merge_base
+  cmp="$(gh api "repos/${repo}/compare/${sha}...heads/main" --jq '[.status, .merge_base_commit.sha] | @tsv')"
+  IFS=$'\t' read -r status merge_base <<<"${cmp}"
+  if [[ ( "${status}" != "identical" && "${status}" != "ahead" ) || "${merge_base}" != "${sha}" ]]; then
+    die "commit ${sha} is not on ${repo} main (status=${status}, merge_base=${merge_base})"
   fi
 }
 
@@ -124,6 +134,7 @@ cmd_tag() {
   validate_sha "${sha}"
   validate_repo "${repo}"
   git cat-file -e "${sha}^{commit}" 2>/dev/null || die "commit ${sha} not found locally; fetch ${remote} first"
+  verify_commit_on_main "${repo}" "${sha}"
 
   git tag -a "${tag}" -m "${tag}" "${sha}"
   git push "${remote}" "refs/tags/${tag}"
@@ -163,6 +174,7 @@ cmd_move_v1() {
   validate_sha "${sha}"
   validate_repo "${repo}"
   git cat-file -e "${sha}^{commit}" 2>/dev/null || die "commit ${sha} not found locally; fetch ${remote} first"
+  verify_commit_on_main "${repo}" "${sha}"
 
   local old_v1
   old_v1="$(gh api "repos/${repo}/git/ref/tags/v1" --jq .object.sha)"
@@ -209,6 +221,45 @@ rewrite_runner_workflow() {
   mv "${tmp}" "${file}"
 }
 
+sync_runner_verify() {
+  local repo="$1"
+  local sha="$2"
+  local dest="$3"
+  local raw_tmp out_tmp
+  raw_tmp="$(mktemp "${dest}.XXXXXX")"
+  if ! gh api -H 'Accept: application/vnd.github.raw+json' \
+    "repos/${repo}/contents/examples/caller-workflows/runner-verify.yaml?ref=${sha}" > "${raw_tmp}"; then
+    rm -f "${raw_tmp}"
+    die "failed to fetch runner-verify.yaml from ${repo}@${sha}"
+  fi
+  if [[ "${repo}" == "${DEFAULT_REPO}" ]]; then
+    mv "${raw_tmp}" "${dest}"
+    return 0
+  fi
+  out_tmp="$(mktemp "${dest}.XXXXXX")"
+  if ! awk -v want="EXPECTED_AUTOMATION_REPO: ${DEFAULT_REPO}" -v repl="EXPECTED_AUTOMATION_REPO: ${repo}" '
+    {
+      pos = index($0, want)
+      if (pos > 0 && substr($0, pos) == want) {
+        print substr($0, 1, pos - 1) repl
+        n++
+      } else {
+        print
+      }
+    }
+    END {
+      if (n != 1) {
+        exit 2
+      }
+    }
+  ' "${raw_tmp}" > "${out_tmp}"; then
+    rm -f "${raw_tmp}" "${out_tmp}"
+    die "failed to set EXPECTED_AUTOMATION_REPO in ${dest}"
+  fi
+  rm -f "${raw_tmp}"
+  mv "${out_tmp}" "${dest}"
+}
+
 cmd_bump_runner() {
   local tag="${1:-}"
   [[ -n "${tag}" ]] || { usage >&2; exit 1; }
@@ -237,7 +288,7 @@ cmd_bump_runner() {
   rewrite_runner_workflow "${reconcile}" "${repo}/.github/workflows/runner-reconcile.yaml" "${RELEASE_COMMIT}" "${tag}" "${RELEASE_SHA256}"
   rewrite_runner_workflow "${sweep}" "${repo}/.github/workflows/runner-sweep.yaml" "${RELEASE_COMMIT}" "${tag}" "${RELEASE_SHA256}"
   if [[ "${sync_verify}" == "true" ]]; then
-    cp "${SCRIPT_DIR}/../examples/caller-workflows/runner-verify.yaml" "${runner_dir}/.github/workflows/verify.yaml"
+    sync_runner_verify "${repo}" "${RELEASE_COMMIT}" "${runner_dir}/.github/workflows/verify.yaml"
   fi
   printf 'updated %s to %s (%s, sha256=%s)\n' "${runner_dir}" "${tag}" "${RELEASE_COMMIT}" "${RELEASE_SHA256}"
   printf 'review git -C %s diff, commit with -s, push a branch, and open a pull request.\n' "${runner_dir}"

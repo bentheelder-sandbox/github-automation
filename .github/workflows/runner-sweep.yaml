@@ -13,8 +13,8 @@
 # limitations under the License.
 
 # Reusable workflow executed inside an organization's locked-down automation-runner
-# repository to periodically sweep all repositories listed in repos.json and
-# dequeue queued PRs whose OWNERS approval or hold state changed.
+# repository to periodically sweep active installed repositories not excluded in
+# repos.json and dequeue queued PRs whose OWNERS approval or hold state changed.
 name: runner-sweep
 on:
   workflow_call:
@@ -47,6 +47,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment:
+      name: owners-bot
+      deployment: false
     outputs:
       repos: ${{ steps.read.outputs.repos }}
       since: ${{ steps.read.outputs.since }}
@@ -100,10 +103,20 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
-      - name: Validate inputs and read repos.json
+      - name: Mint read-only installation metadata token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.OWNERS_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.OWNERS_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-metadata: read
+      - name: Validate inputs and list target repositories
         id: read
         env:
           BIN: ${{ steps.bin.outputs.path }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
           SINCE: ${{ inputs.since }}
           SELF_REPO: ${{ github.event.repository.name }}
         run: |
@@ -111,6 +124,7 @@ jobs:
           "${BIN}" runner-config list \
             --file=repos.json \
             "--self-repo=${SELF_REPO}" \
+            "--owner=${OWNER}" \
             "--since=${SINCE}" \
             "--github-output=${GITHUB_OUTPUT}"
           printf 'runner_sha=%s\n' "$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"

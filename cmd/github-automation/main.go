@@ -58,7 +58,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "merge-queue":
 		return runMergeQueue(ctx, args[1:], stdout, stderr)
 	case "runner-config":
-		return runRunnerConfig(args[1:], stdout, stderr)
+		return runRunnerConfig(ctx, args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -578,7 +578,7 @@ func commentMatchesIssue(issueURL, owner, repo string, prNum int) bool {
 	return strings.EqualFold(u.EscapedPath(), want)
 }
 
-func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
+func runRunnerConfig(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("runner-config requires a subcommand: validate, resolve, or list")
 	}
@@ -586,7 +586,7 @@ func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
 	case "validate":
 		fs := flag.NewFlagSet("runner-config validate", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		file := fs.String("file", "repos.json", "path to repos.json")
 		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -599,7 +599,7 @@ func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
 	case "resolve":
 		fs := flag.NewFlagSet("runner-config resolve", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		file := fs.String("file", "repos.json", "path to repos.json")
 		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
 		mode := fs.String("mode", "", "dispatch mode")
 		repo := fs.String("repo", "", "target bare repository name")
@@ -615,11 +615,11 @@ func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
 		if fs.NArg() != 0 {
 			return errors.New("unexpected positional arguments")
 		}
-		repos, err := runnerconfig.LoadFile(*file, *selfRepo)
+		cfg, err := runnerconfig.LoadFile(*file, *selfRepo)
 		if err != nil {
 			return err
 		}
-		resolved, err := runnerconfig.Resolve(repos, *selfRepo, runnerconfig.DispatchInput{
+		resolved, err := runnerconfig.Resolve(cfg, *selfRepo, runnerconfig.DispatchInput{
 			Mode:           *mode,
 			Repo:           *repo,
 			HeadSHA:        *headSHA,
@@ -635,8 +635,10 @@ func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
 	case "list":
 		fs := flag.NewFlagSet("runner-config list", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		file := fs.String("file", "repos.json", "path to repos.json allowlist")
+		file := fs.String("file", "repos.json", "path to repos.json")
 		selfRepo := fs.String("self-repo", "", "bare name of the automation-runner repository")
+		owner := fs.String("owner", "", "GitHub organization owning the repositories")
+		source := fs.String("source", "installation", "repository discovery source: installation or org")
 		since := fs.String("since", "45m", "sweep lookback duration")
 		ghOutput := fs.String("github-output", "", "path to append GITHUB_OUTPUT lines (defaults to stdout)")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -645,19 +647,61 @@ func runRunnerConfig(args []string, stdout, stderr io.Writer) error {
 		if fs.NArg() != 0 {
 			return errors.New("unexpected positional arguments")
 		}
+		if err := runnerconfig.ValidateBareName(*owner); err != nil {
+			return fmt.Errorf("invalid owner %q: %w", *owner, err)
+		}
 		if err := runnerconfig.ValidateSince(*since); err != nil {
 			return fmt.Errorf("invalid since: %w", err)
 		}
-		repos, err := runnerconfig.LoadFile(*file, *selfRepo)
+		cfg, err := runnerconfig.LoadFile(*file, *selfRepo)
 		if err != nil {
 			return err
 		}
-		encoded, err := json.Marshal(runnerconfig.SortedRepos(repos))
+		client, err := newGitHubClient()
+		if err != nil {
+			return err
+		}
+		var discovered []gh.Repository
+		switch *source {
+		case "installation":
+			discovered, err = client.ListInstallationRepositories(ctx, *owner)
+		case "org":
+			discovered, err = client.ListOrgRepositories(ctx, *owner)
+		default:
+			return fmt.Errorf("invalid source %q: expected installation or org", *source)
+		}
+		if err != nil {
+			return err
+		}
+		candidates := make([]string, 0, len(discovered))
+		idByName := make(map[string]int64, len(discovered))
+		for _, r := range discovered {
+			candidates = append(candidates, r.Name)
+			idByName[r.Name] = r.ID
+		}
+		selected, err := runnerconfig.SelectRepos(cfg, *selfRepo, candidates)
+		if err != nil {
+			return err
+		}
+		ids := make([]int64, 0, len(selected))
+		for _, name := range selected {
+			id := idByName[name]
+			if id <= 0 {
+				return fmt.Errorf("repository %q is missing a positive numeric ID", name)
+			}
+			ids = append(ids, id)
+		}
+		encodedRepos, err := json.Marshal(selected)
+		if err != nil {
+			return err
+		}
+		encodedIDs, err := json.Marshal(ids)
 		if err != nil {
 			return err
 		}
 		return writeOutputPairs(*ghOutput, stdout, [][2]string{
-			{"repos", string(encoded)},
+			{"repos", string(encodedRepos)},
+			{"repo_ids", string(encodedIDs)},
 			{"since", *since},
 		})
 	default:

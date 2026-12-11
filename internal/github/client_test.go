@@ -582,6 +582,33 @@ func TestClientHardening(t *testing.T) {
 			t.Fatalf("expected case-insensitive same-origin redirect allowed, got %v", err)
 		}
 	})
+
+	t.Run("list installation and org repositories", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.RequestURI() {
+			case "/installation/repositories?per_page=100":
+				w.Header().Set("Link", `<`+srv.URL+`/installation/repositories?page=2>; rel="next"`)
+				_, _ = w.Write([]byte(`{"repositories":[{"id":1,"name":"alpha","owner":{"login":"My-Org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true},{"id":3,"name":"foreign","owner":{"login":"other"}}]}`))
+			case "/installation/repositories?page=2":
+				_, _ = w.Write([]byte(`{"repositories":[{"id":4,"name":"beta","owner":{"login":"my-org"}},{"id":5,"name":"off","owner":{"login":"my-org"},"disabled":true}]}`))
+			case "/orgs/my-org/repos?type=all&per_page=100":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"alpha","owner":{"login":"my-org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true}]`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		c := NewClient("tok", WithBaseURL(srv.URL))
+		inst, err := c.ListInstallationRepositories(context.Background(), "my-org")
+		if err != nil || len(inst) != 2 || inst[0].Name != "alpha" || inst[1].Name != "beta" {
+			t.Fatalf("unexpected installation repos: %+v err=%v", inst, err)
+		}
+		org, err := c.ListOrgRepositories(context.Background(), "my-org")
+		if err != nil || len(org) != 1 || org[0].Name != "alpha" {
+			t.Fatalf("unexpected org repos: %+v err=%v", org, err)
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

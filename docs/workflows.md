@@ -18,13 +18,13 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 - `release.yaml` runs only on `push` of tags matching `refs/tags/vX.Y.Z` (job-level `contents: write`, no cache) and publishes `github-automation-linux-amd64` with its `.sha256` file built with `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local go build -mod=readonly -trimpath -buildvcs=false`.
 - `automation-runner`'s `reconcile.yaml` and `sweep.yaml` pin `uses:` to a 40-character lowercase commit SHA together with `automation_repo`, `binary_tag`, `binary_sha256`, and `owners_app_id`.
 - Runtime jobs in `runner-reconcile.yaml` and `runner-sweep.yaml` download `github-automation-linux-amd64` over HTTPS into a fresh directory under `RUNNER_TEMP`, check it is a regular non-symlink file matching `binary_sha256` with `sha256sum -c`, and `chmod 0500` it before running `runner-config` or minting any App token.
-- `examples/caller-workflows/runner-verify.yaml` runs on pull requests and pushes to `automation-runner` `main`. It rejects duplicate YAML keys and unexpected files in `.github/workflows/`, checks that `reconcile.yaml` and `sweep.yaml` set top-level `permissions: {}`, share matching `automation_repo` (`<owner>/github-automation`), SHA, `binary_tag`, `binary_sha256`, and `owners_app_id` pins, match the exact `refs/heads/main` and `github.run_attempt == 1` guard, resolves peeled `refs/tags/<binary_tag>` to the pinned SHA, verifies the published release asset against `binary_sha256`, rebuilds the pinned commit with the same Go version and flags to confirm `binary_sha256`, and runs `runner-config validate --file=repos.json`.
+- `examples/caller-workflows/runner-verify.yaml` runs on pull requests and pushes to `automation-runner` `main`. It rejects duplicate YAML keys and unexpected files in `.github/workflows/`, checks that `reconcile.yaml` and `sweep.yaml` set top-level `permissions: {}`, share matching `automation_repo` (default `agent-substrate/github-automation`), SHA, `binary_tag`, `binary_sha256`, and `owners_app_id` pins, match the exact `refs/heads/main` and `github.run_attempt == 1` guard, resolves peeled `refs/tags/<binary_tag>` to the pinned SHA, verifies the published release asset against `binary_sha256`, rebuilds the pinned commit with the same Go version and flags to confirm `binary_sha256`, and runs `runner-config validate --file=repos.json`.
 
 ## Releasing And Upgrading
 
 `hack/release.sh` wraps the four steps below (defaulting to `--repo agent-substrate/github-automation`, `--remote upstream`, and `--runner-repo agent-substrate/automation-runner`).
 
-1. **Tag a release in `github-automation`.** After the pull request merges to `main`, push an annotated `vX.Y.Z` tag pointing to the merged commit SHA (requires admin bypass on `protect-release-tags`), wait for `release.yaml`, confirm the release is immutable (`isImmutable: true`), and verify `github-automation-linux-amd64.sha256` against the GitHub Release asset digest:
+1. **Tag a release in `github-automation`.** After the pull request merges to `main`, push an annotated `vX.Y.Z` tag pointing to a commit on remote `main` (requires admin bypass on `protect-release-tags`), wait for `release.yaml`, confirm the release is immutable (`isImmutable: true`), and verify `github-automation-linux-amd64.sha256` against the GitHub Release asset digest:
 
    ```bash
    hack/release.sh tag v0.1.0 <commit-sha>
@@ -38,9 +38,9 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
    hack/release.sh bump-runner v0.1.0 --runner-dir /path/to/automation-runner [--sync-verify]
    ```
 
-   The script updates `uses:` (the 40-character commit SHA peeled from `vX.Y.Z`), `binary_tag`, and `binary_sha256` across `.github/workflows/reconcile.yaml` and `.github/workflows/sweep.yaml` without committing or pushing. Inspect the diff, commit with `-s`, push a branch, and open a pull request. Merge once `verify` passes (confirming the peeled tag, live release asset digest, byte-for-byte rebuild digest, and `repos.json`) and an approver signs off. Every repository in `repos.json` picks up the new version on the next run.
+   The script updates `uses:` (the 40-character commit SHA peeled from `vX.Y.Z`), `binary_tag`, and `binary_sha256` across `.github/workflows/reconcile.yaml` and `.github/workflows/sweep.yaml` without committing or pushing. With `--sync-verify`, it fetches `examples/caller-workflows/runner-verify.yaml` from the release commit and rewrites `EXPECTED_AUTOMATION_REPO` when `--repo` differs from `agent-substrate/github-automation`. Inspect the diff, commit with `-s`, push a branch, and open a pull request. Merge once `verify` passes and an approver signs off. Every active non-excluded repository picks up the new version on the next run.
 
-3. **Move `v1` for target repositories (no per-repo pull requests).** Needed whenever `nudge.yaml`, `pr-gate.yaml`, or `retest.yaml` changes. Force-updates the annotated `v1` tag with `--force-with-lease` against the current remote tag OID:
+3. **Move `v1` for target repositories (no per-repo pull requests).** Needed whenever `nudge.yaml`, `pr-gate.yaml`, or `retest.yaml` changes. Verifies the commit is on remote `main` and force-updates the annotated `v1` tag with `--force-with-lease` against the current remote tag OID:
 
    ```bash
    hack/release.sh move-v1 <commit-sha>
@@ -48,7 +48,7 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 
    Target repositories reference `@v1`, so they pick up the updated workflow automatically. They only need pull requests when a caller file's own `on:` triggers, `if:` filter, or required inputs change (such as adding a workflow to `ci_workflows`), or for a breaking `v2` tag. When changing the dispatch contract between `nudge.yaml` and `runner-reconcile.yaml`, roll out an additive release first, or update `automation-runner` and `v1` together.
 
-4. **Purge superseded `automation-runner` runs after security fixes or offboarding.** Existing runs check `github.run_attempt == 1`, and deleting older completed runs removes any history predating a runner fix or a repository removal from `repos.json`:
+4. **Purge superseded `automation-runner` runs after security fixes or opt-outs.** Existing runs check `github.run_attempt == 1`, and deleting older completed runs removes any history predating a runner fix or adding a repository to `exclude`:
 
    ```bash
    hack/release.sh purge-runner-runs
@@ -63,22 +63,48 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 | `owners-bot` | `OWNERS_BOT_CLIENT_ID`, `OWNERS_BOT_PRIVATE_KEY` | `main` only |
 | `merge-bot` | `MERGE_BOT_CLIENT_ID`, `MERGE_BOT_PRIVATE_KEY` | `main` only |
 
-- Scope the `AUTOMATION_NUDGE_CLIENT_ID` and `AUTOMATION_NUDGE_PRIVATE_KEY` org secrets strictly to repositories listed in `repos.json`, excluding `automation-runner`.
+- Keep `AUTOMATION_NUDGE_CLIENT_ID` and `AUTOMATION_NUDGE_PRIVATE_KEY` org secret visibility on `selected`, excluding `automation-runner`, `github-admin`, `github-automation`, and every repository in `exclude`. After changing `exclude` or adding a repository, sync both secrets from `repos.json` (requires `admin:org` or a token with org `Secrets: write`):
+
+```bash
+hack/sync-nudge-secrets.sh --org agent-substrate --file /path/to/automation-runner/repos.json [--dry-run]
+```
+
+- Keep `owners-bot` and `merge-bot` installed on the same set of repositories (either `All repositories` so new repositories are active automatically without per-repo install edits, or a matching `selected` list).
 - Protect `automation-runner` with `protect-main` (pull request, admin review/write control, required `verify` check), `block-extra-branches`, and `block-tags`.
-- Both `reconcile.yaml` and `sweep.yaml` callers and every job inside `runner-reconcile.yaml` and `runner-sweep.yaml` require `github.ref == 'refs/heads/main' && github.run_attempt == 1` so an `actions: write` token cannot replay historical runs at stale `repos.json` or workflow commits. Delete superseded runs on `automation-runner` after offboarding a repository or shipping a runner security fix.
+- Both `reconcile.yaml` and `sweep.yaml` callers and every job inside `runner-reconcile.yaml` and `runner-sweep.yaml` require `github.ref == 'refs/heads/main' && github.run_attempt == 1` so an `actions: write` token cannot replay historical runs at stale `repos.json` or workflow commits. Delete superseded runs on `automation-runner` after opting out a repository or shipping a runner security fix.
 - `automation-runner` passes `secrets: inherit` to `runner-reconcile.yaml` and `runner-sweep.yaml` because GitHub disallows `environment:` on a caller's `uses:` job. Keep unrelated secrets out of `automation-runner`.
-- Each entry in `repos.json` is keyed by bare repository name (rejecting duplicates case-insensitively, `.`, `..`, the runner repository itself, `github-admin`, and `github-automation`):
+- `repos.json` is default-in with opt-out and optional per-repository overrides:
 
 ```json
 {
-  "substrate": {
-    "branches": "main,release-*,!release-0.*,!release-1.0"
+  "default": {
+    "branches": "main"
+  },
+  "exclude": [
+    "substrate"
+  ],
+  "repos": {
+    "example-with-releases": {
+      "branches": "main,release-*,!release-0.*,!release-1.0"
+    }
   }
 }
 ```
 
-- `branches` is required and uses comma-separated `path.Match` patterns with optional `!` exclusions (`*` does not cross `/`), validated by `ownerscheck.ValidateBranchPatterns`. Keep it aligned with the repository's `require-owners` ruleset.
-- Optional fields are `default_branch` (default `main`), `auto_merge` (default `false`), and `merge_method` (`SQUASH`, `MERGE`, or `REBASE`, default `SQUASH`). Unknown fields and explicit blank strings are rejected.
+- `default` is required and applies to every non-excluded repository without an entry in `repos`.
+- `exclude` is an optional list of bare repository names matched case-insensitively on both dispatch and sweep. The runner repository itself, `github-admin`, and `github-automation` are always excluded and rejected if written in `exclude` or `repos`.
+- `repos` is an optional map of bare repository name to full override object (case-insensitive duplicates and overlap with `exclude` are rejected). Dispatch matching requires exact casing against keys in `repos` so mixed-case inputs cannot fall back to `default`.
+- Each `default` or `repos` object requires `branches` using comma-separated `path.Match` patterns with optional `!` exclusions (`*` does not cross `/`), validated by `ownerscheck.ValidateBranchPatterns`. Keep it aligned with the repository's `require-owners` ruleset.
+- Optional fields are `default_branch` (default `main`), `auto_merge` (default `false`), and `merge_method` (`SQUASH`, `MERGE`, or `REBASE`, default `SQUASH`). Unknown fields, explicit `null`, and blank strings are rejected.
+
+## Additional Organizations
+
+Other organizations such as `agent-substrate-plugins` reuse `agent-substrate/github-automation` directly without forking it:
+
+- Create a separate org-admin-only `automation-runner` repository in that organization with the same rulesets, `owners-bot` and `merge-bot` environments, and workflows pinned to an `agent-substrate/github-automation` release commit.
+- Create dedicated `owners-bot`, `merge-bot`, and `nudge-bot` GitHub Apps for that organization. Never share App private keys across organizations.
+- Update the bot actor names in the organization's caller workflows and `repo-template` to match its own App slugs, and sync its `AUTOMATION_NUDGE_*` org secrets with `hack/sync-nudge-secrets.sh --org <org> --file <path/to/repos.json>`.
+- When upgrading, run `hack/release.sh bump-runner` (and `purge-runner-runs` when needed) once per organization's `automation-runner`.
 
 ## Triggers, Concurrency, And Sweeps
 
@@ -86,7 +112,7 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 - Dispatch modes are mutually exclusive: `reconcile` (`head_sha`), `merge-queue` (`head_sha`, or `pr` with `comment_id`), `merge-group` (`base_ref` and `merge_group_head`), and `sweep` (no target fields).
 - On `pull_request_target` `synchronize`, `nudge.yaml` sends a second `reconcile` dispatch for `event.before` when it differs from `head.sha`, so each SHA serializes in its own concurrency group.
 - `runner-reconcile.yaml` sets `concurrency` per job (`owners-<key>` and `mq-<key>`) with `cancel-in-progress: false`.
-- `runner-sweep.yaml` resolves one `runner_sha` from `refs/heads/main`, validates `since` (`0s` or a positive integer duration in `s`, `m`, or `h` up to `24h`), and fans out `sweep` (`owners-check --sweep`) and `dequeue-queued` (`merge-queue --sweep-queued`) in parallel per repository. `reconcile.yaml` in `sweep` mode (triggered by pushes touching `**/OWNERS`) runs `owners-check --sweep --since=0s` followed by `merge-queue --sweep-queued`.
+- `runner-sweep.yaml` mints a read-only `owners-bot` installation token (`metadata: read`) to list active repositories from `/installation/repositories`, filters out reserved and `exclude` entries via `runner-config list`, resolves one `runner_sha` from `refs/heads/main`, validates `since` (`0s` or a positive integer duration in `s`, `m`, or `h` up to `24h`), and fans out `sweep` (`owners-check --sweep`) and `dequeue-queued` (`merge-queue --sweep-queued`) in parallel per repository. `reconcile.yaml` in `sweep` mode (triggered by pushes touching `**/OWNERS`) runs `owners-check --sweep --since=0s` followed by `merge-queue --sweep-queued`.
 - Sweeps never enqueue pull requests; they only refresh `owners` Check Runs and dequeue queued pull requests that are now held, draft, or unapproved.
 - `examples/caller-workflows/runner-sweep.yaml` schedules incremental sweeps every 30 minutes (`45m`), a daily full sweep at `17 7 * * *` (`0s`), and restricts `workflow_dispatch` `since` to `45m` or `0s`.
 - `retest` omits `concurrency` so rapid comments do not drop intermediate runs.

@@ -79,6 +79,10 @@ func TestRecordedEventReplay(t *testing.T) {
 			default:
 				_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"number":42,"headRefOid":"forksha42","baseRefName":"main","updatedAt":"2026-12-09T03:00:00Z","isDraft":false}]}}}}`))
 			}
+		case r.URL.Path == "/installation/repositories":
+			_, _ = w.Write([]byte(`{"total_count":5,"repositories":[{"id":101,"name":"test-repo","owner":{"login":"agent-substrate"}},{"id":102,"name":"substrate","owner":{"login":"agent-substrate"}},{"id":103,"name":"archived-repo","owner":{"login":"agent-substrate"},"archived":true},{"id":104,"name":"other-org-repo","owner":{"login":"other-org"}},{"id":105,"name":"automation-runner","owner":{"login":"agent-substrate"}}]}`))
+		case r.URL.Path == "/orgs/agent-substrate/repos":
+			_, _ = w.Write([]byte(`[{"id":101,"name":"test-repo","owner":{"login":"agent-substrate"}},{"id":106,"name":"env","owner":{"login":"agent-substrate"}},{"id":102,"name":"substrate","owner":{"login":"agent-substrate"}},{"id":107,"name":"github-admin","owner":{"login":"agent-substrate"}}]`))
 		case r.URL.Path == "/repos/agent-substrate/substrate/pulls/42":
 			_, _ = w.Write([]byte(`{
 				"number":42,"node_id":"PR_42","state":"open","body":"Fixes #100\n","commits":1,"changed_files":1,
@@ -206,7 +210,7 @@ func TestRecordedEventReplay(t *testing.T) {
 	})
 
 	t.Run("runner-config validate, resolve, and list", func(t *testing.T) {
-		cfgPath := writeEvent("repos.json", `{"test-repo":{"branches":"main,release-*,!release-1.0"}}`)
+		cfgPath := writeEvent("repos.json", `{"default":{"branches":"main"},"exclude":["substrate"],"repos":{"test-repo":{"branches":"main,release-*,!release-1.0"}}}`)
 		outFile := filepath.Join(t.TempDir(), "github_output")
 		var out, errBuf bytes.Buffer
 		if err := run(context.Background(), []string{"runner-config", "validate", "--file=" + cfgPath, "--self-repo=automation-runner"}, &out, &errBuf); err != nil {
@@ -223,11 +227,18 @@ func TestRecordedEventReplay(t *testing.T) {
 			t.Fatalf("unexpected resolve output:\n%s", data)
 		}
 		out.Reset()
-		if err := run(context.Background(), []string{"runner-config", "list", "--file=" + cfgPath, "--self-repo=automation-runner", "--since=45m"}, &out, &errBuf); err != nil {
-			t.Fatalf("list failed: %v", err)
+		if err := run(context.Background(), []string{"runner-config", "list", "--file=" + cfgPath, "--self-repo=automation-runner", "--owner=agent-substrate", "--since=45m"}, &out, &errBuf); err != nil {
+			t.Fatalf("list installation failed: %v", err)
 		}
-		if out.String() != "repos=[\"test-repo\"]\nsince=45m\n" {
-			t.Fatalf("unexpected list output: %q", out.String())
+		if out.String() != "repos=[\"test-repo\"]\nrepo_ids=[101]\nsince=45m\n" {
+			t.Fatalf("unexpected installation list output: %q", out.String())
+		}
+		out.Reset()
+		if err := run(context.Background(), []string{"runner-config", "list", "--file=" + cfgPath, "--self-repo=automation-runner", "--owner=agent-substrate", "--source=org"}, &out, &errBuf); err != nil {
+			t.Fatalf("list org failed: %v", err)
+		}
+		if out.String() != "repos=[\"env\",\"test-repo\"]\nrepo_ids=[106,101]\nsince=45m\n" {
+			t.Fatalf("unexpected org list output: %q", out.String())
 		}
 	})
 
