@@ -22,49 +22,39 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 
 ## Releasing And Upgrading
 
-1. **Tag a release in `github-automation`.** After the pull request merges to `main`, create and push an annotated `vX.Y.Z` tag pointing to the merged commit SHA (requires admin bypass on `protect-release-tags`):
+`hack/release.sh` wraps the four steps below (defaulting to `--repo agent-substrate/github-automation`, `--remote upstream`, and `--runner-repo agent-substrate/automation-runner`).
+
+1. **Tag a release in `github-automation`.** After the pull request merges to `main`, push an annotated `vX.Y.Z` tag pointing to the merged commit SHA (requires admin bypass on `protect-release-tags`), wait for `release.yaml`, confirm the release is immutable (`isImmutable: true`), and verify `github-automation-linux-amd64.sha256` against the GitHub Release asset digest:
 
    ```bash
-   git tag -a v0.1.0 -m "v0.1.0" <commit-sha>
-   git push upstream refs/tags/v0.1.0
-   ```
-
-   Wait for `release.yaml` to publish the immutable GitHub Release containing `github-automation-linux-amd64` and `github-automation-linux-amd64.sha256`, then read the digest:
-
-   ```bash
-   gh release view v0.1.0 --repo <owner>/github-automation --json isImmutable,assets
-   curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
-     "https://github.com/<owner>/github-automation/releases/download/v0.1.0/github-automation-linux-amd64.sha256"
+   hack/release.sh tag v0.1.0 <commit-sha>
    ```
 
    Published immutable releases and tags cannot be replaced. Ship fixes as a new patch tag (`vX.Y.(Z+1)`).
 
-2. **Upgrade `automation-runner` (one pull request per org).** Needed whenever Go code, `runner-reconcile.yaml`, or `runner-sweep.yaml` changes. Update `uses:` (the 40-character commit SHA behind `vX.Y.Z`), `binary_tag`, and `binary_sha256` to match across both `.github/workflows/reconcile.yaml` and `.github/workflows/sweep.yaml`. Merge once `verify` passes (confirming the peeled tag, live release asset digest, byte-for-byte rebuild digest, and `repos.json`) and an approver signs off. Every repository in `repos.json` picks up the new version on the next run.
-
-   If `examples/caller-workflows/runner-verify.yaml` also changed, copy those updates into `automation-runner/.github/workflows/verify.yaml` in the same pull request.
-
-3. **Move `v1` for target repositories (no per-repo pull requests).** Needed whenever `nudge.yaml`, `pr-gate.yaml`, or `retest.yaml` changes. Fetch the current remote `refs/tags/v1` tag object OID and force-update the annotated tag with a lease:
+2. **Upgrade `automation-runner` (one pull request per org).** Needed whenever Go code, `runner-reconcile.yaml`, or `runner-sweep.yaml` changes. Pass `--sync-verify` as well when `examples/caller-workflows/runner-verify.yaml` changed:
 
    ```bash
-   old_v1="$(gh api repos/<owner>/github-automation/git/ref/tags/v1 --jq .object.sha)"
-   git tag -fa v1 -m "v1" <commit-sha>
-   git push --force-with-lease="refs/tags/v1:${old_v1}" upstream refs/tags/v1
+   hack/release.sh bump-runner v0.1.0 --runner-dir /path/to/automation-runner [--sync-verify]
+   ```
+
+   The script updates `uses:` (the 40-character commit SHA peeled from `vX.Y.Z`), `binary_tag`, and `binary_sha256` across `.github/workflows/reconcile.yaml` and `.github/workflows/sweep.yaml` without committing or pushing. Inspect the diff, commit with `-s`, push a branch, and open a pull request. Merge once `verify` passes (confirming the peeled tag, live release asset digest, byte-for-byte rebuild digest, and `repos.json`) and an approver signs off. Every repository in `repos.json` picks up the new version on the next run.
+
+3. **Move `v1` for target repositories (no per-repo pull requests).** Needed whenever `nudge.yaml`, `pr-gate.yaml`, or `retest.yaml` changes. Force-updates the annotated `v1` tag with `--force-with-lease` against the current remote tag OID:
+
+   ```bash
+   hack/release.sh move-v1 <commit-sha>
    ```
 
    Target repositories reference `@v1`, so they pick up the updated workflow automatically. They only need pull requests when a caller file's own `on:` triggers, `if:` filter, or required inputs change (such as adding a workflow to `ci_workflows`), or for a breaking `v2` tag. When changing the dispatch contract between `nudge.yaml` and `runner-reconcile.yaml`, roll out an additive release first, or update `automation-runner` and `v1` together.
 
-4. **Purge superseded `automation-runner` runs after security fixes or offboarding.** Existing runs check `github.run_attempt == 1`, but deleting older runs removes any history predating a runner fix or a repository removal from `repos.json`:
+4. **Purge superseded `automation-runner` runs after security fixes or offboarding.** Existing runs check `github.run_attempt == 1`, and deleting older completed runs removes any history predating a runner fix or a repository removal from `repos.json`:
 
    ```bash
-   head_sha="$(gh api repos/<owner>/automation-runner/git/ref/heads/main --jq .object.sha)"
-   gh api --paginate 'repos/<owner>/automation-runner/actions/runs?per_page=100' \
-     --jq ".workflow_runs[] | select(.head_sha != \"${head_sha}\") | .id" |
-     while IFS= read -r id; do
-       [ -n "${id}" ] && gh api --method DELETE "repos/<owner>/automation-runner/actions/runs/${id}"
-     done
+   hack/release.sh purge-runner-runs
    ```
 
-5. **Roll back if needed.** For `automation-runner`, revert the bump pull request to the previous `vX.Y.Z` tag, commit SHA, and `binary_sha256` (remembering to purge runs from the bad commit if it was a security regression). For target-repo callers, move the annotated `v1` tag back to the previous commit SHA with `--force-with-lease`.
+5. **Roll back if needed.** For `automation-runner`, revert the bump pull request (or re-run `bump-runner` with the previous `vX.Y.Z`) and purge runs from the bad commit if it was a security regression. For target-repo callers, run `hack/release.sh move-v1 <previous-commit-sha>`.
 
 ## `automation-runner` Environments And `repos.json`
 
