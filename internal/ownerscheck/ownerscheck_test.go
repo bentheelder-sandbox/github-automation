@@ -979,10 +979,14 @@ func TestMergeGroupVerification(t *testing.T) {
 		}
 	})
 
-	t.Run("fails closed on unmapped commit and patches failure check run", func(t *testing.T) {
+	t.Run("fails closed on unmapped active merge queue ref and patches failure check run", func(t *testing.T) {
 		fc := baseFixture()
 		fc.cmp = &gh.Comparison{Status: "ahead", TotalCommits: 1, Commits: []gh.Commit{{SHA: "mystery"}}}
 		fc.mqEntries = nil
+		var qRef gh.GitRef
+		qRef.Ref = "refs/heads/gh-readonly-queue/main/pr-1-abc"
+		qRef.Object.SHA = "mystery"
+		fc.matchingRefs = []gh.GitRef{qRef}
 
 		_, err := Run(context.Background(), fc, Options{
 			Owner: "o", Repo: "r", BaseRef: "main",
@@ -993,6 +997,36 @@ func TestMergeGroupVerification(t *testing.T) {
 		}
 		if len(fc.created) != 1 || fc.created[0].Status != "in_progress" || len(fc.updated) != 1 || fc.updated[0].Status != "completed" || fc.updated[0].Conclusion != "failure" {
 			t.Fatalf("expected in_progress patched to completed/failure check run, got created=%+v updated=%+v", fc.created, fc.updated)
+		}
+	})
+
+	t.Run("skips non-queue SHA and unmanaged base without publishing a check run", func(t *testing.T) {
+		fc := baseFixture()
+		fc.mqEntries = nil
+		fc.matchingRefs = nil
+
+		res, err := Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", BaseRef: "refs/heads/main",
+			ManagedBases:   []string{"main"},
+			MergeGroupHead: "prhead123",
+		})
+		if err != nil || !res.SkippedNoPR {
+			t.Fatalf("expected unqueued merge_group SHA to skip cleanly, got res=%+v err=%v", res, err)
+		}
+		if len(fc.created) != 0 || len(fc.updated) != 0 {
+			t.Fatalf("expected no check run writes for unqueued SHA, got created=%+v updated=%+v", fc.created, fc.updated)
+		}
+
+		res, err = Run(context.Background(), fc, Options{
+			Owner: "o", Repo: "r", BaseRef: "refs/heads/release-1.0",
+			ManagedBases:   []string{"main", "release-*", "!release-1.0"},
+			MergeGroupHead: "mqrelease10",
+		})
+		if err != nil || !res.SkippedNoPR {
+			t.Fatalf("expected unmanaged merge_group base to skip cleanly, got res=%+v err=%v", res, err)
+		}
+		if len(fc.created) != 0 || len(fc.updated) != 0 {
+			t.Fatalf("expected no check run writes for unmanaged base, got created=%+v updated=%+v", fc.created, fc.updated)
 		}
 	})
 
