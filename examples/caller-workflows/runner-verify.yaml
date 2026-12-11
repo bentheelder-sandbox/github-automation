@@ -1,0 +1,124 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Copy to .github/workflows/verify.yaml in automation-runner and require the verify check on main.
+name: verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate workflow YAML and caller pins
+        id: pins
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "${GITHUB_OUTPUT}"
+          import pathlib, re, sys, yaml
+
+          wf_dir = pathlib.Path(".github/workflows")
+          files = sorted(list(wf_dir.glob("*.yaml")) + list(wf_dir.glob("*.yml")))
+          for p in files:
+              yaml.safe_load(p.read_text())
+
+          repo_re = re.compile(r"\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z")
+          sha_re = re.compile(r"\A[0-9a-f]{40}\Z")
+          tag_re = re.compile(r"\Av[0-9]+\.[0-9]+\.[0-9]+\Z")
+          sha256_re = re.compile(r"\A[0-9a-f]{64}\Z")
+          app_id_re = re.compile(r"\A[1-9][0-9]*\Z")
+
+          expected = {
+              "reconcile.yaml": ".github/workflows/runner-reconcile.yaml",
+              "sweep.yaml": ".github/workflows/runner-sweep.yaml",
+          }
+          seen = None
+          for name, rel_wf in expected.items():
+              doc = yaml.safe_load((wf_dir / name).read_text())
+              jobs = doc.get("jobs", {})
+              if len(jobs) != 1:
+                  sys.exit(f"{name}: expected exactly one job")
+              jname, job = next(iter(jobs.items()))
+              cond = str(job.get("if", ""))
+              if "github.ref == 'refs/heads/main'" not in cond or "github.run_attempt == 1" not in cond:
+                  sys.exit(f"{name}:{jname}: if must guard refs/heads/main and github.run_attempt == 1")
+              uses = str(job.get("uses", ""))
+              if "@" not in uses:
+                  sys.exit(f"{name}:{jname}: uses must be pinned to a 40-char SHA")
+              target, ref = uses.rsplit("@", 1)
+              with_map = job.get("with", {})
+              auto_repo = str(with_map.get("automation_repo", ""))
+              binary_tag = str(with_map.get("binary_tag", ""))
+              binary_sha256 = str(with_map.get("binary_sha256", ""))
+              owners_app_id = str(with_map.get("owners_app_id", ""))
+              if not repo_re.match(auto_repo) or f"/{auto_repo}/".find("/../") != -1 or f"/{auto_repo}/".find("/./") != -1:
+                  sys.exit(f"{name}:{jname}: invalid automation_repo {auto_repo!r}")
+              if target != f"{auto_repo}/{rel_wf}":
+                  sys.exit(f"{name}:{jname}: uses target {target!r} does not match {auto_repo}/{rel_wf}")
+              if not sha_re.match(ref):
+                  sys.exit(f"{name}:{jname}: uses ref {ref!r} must be a 40-char lowercase SHA")
+              if not tag_re.match(binary_tag):
+                  sys.exit(f"{name}:{jname}: invalid binary_tag {binary_tag!r}")
+              if not sha256_re.match(binary_sha256):
+                  sys.exit(f"{name}:{jname}: invalid binary_sha256 {binary_sha256!r}")
+              if not app_id_re.match(owners_app_id):
+                  sys.exit(f"{name}:{jname}: invalid owners_app_id {owners_app_id!r}")
+              cur = (auto_repo, ref, binary_tag, binary_sha256, owners_app_id)
+              if seen is None:
+                  seen = cur
+              elif seen != cur:
+                  sys.exit(f"{name}:{jname}: pins {cur} do not match reconcile.yaml pins {seen}")
+
+          print(f"automation_repo={seen[0]}")
+          print(f"automation_ref={seen[1]}")
+          print(f"binary_sha256={seen[3]}")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pins.outputs.automation_repo }}
+          ref: ${{ steps.pins.outputs.automation_ref }}
+          persist-credentials: false
+          path: automation
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: automation/go.mod
+          cache: false
+      - name: Rebuild binary and verify SHA-256 and repos.json
+        env:
+          BINARY_SHA256: ${{ steps.pins.outputs.binary_sha256 }}
+          SELF_REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/github-automation"
+          (
+            cd automation
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local \
+              go build -mod=readonly -trimpath -buildvcs=false \
+              -o "${bin}" ./cmd/github-automation
+          )
+          printf '%s  %s\n' "${BINARY_SHA256}" "${bin}" | sha256sum -c -
+          chmod 0500 "${bin}"
+          exec "${bin}" runner-config validate --file=repos.json --self-repo="${SELF_REPO}"
