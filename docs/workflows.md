@@ -63,13 +63,15 @@ Reusable workflows live under `.github/workflows/`. Caller templates live under 
 | `owners-bot` | `OWNERS_BOT_CLIENT_ID`, `OWNERS_BOT_PRIVATE_KEY` | `main` only |
 | `merge-bot` | `MERGE_BOT_CLIENT_ID`, `MERGE_BOT_PRIVATE_KEY` | `main` only |
 
-- Keep `AUTOMATION_NUDGE_CLIENT_ID` and `AUTOMATION_NUDGE_PRIVATE_KEY` org secret visibility on `selected`, excluding `automation-runner`, `github-admin`, `github-automation`, and every repository in `exclude`. After changing `exclude` or adding a repository, sync both secrets from `repos.json` (requires `admin:org` or a token with org `Secrets: write`):
+- `github-automation` manages active public repositories only because `automation-runner` runs publicly with `permissions: {}`. Repository listing skips private, archived, and disabled repositories, and `owners-check` and `merge-queue` call `GET /repos/{owner}/{repo}` to reject private, inactive, and non-canonical (redirect or alias) names before reading pull requests.
+- Keep `AUTOMATION_NUDGE_CLIENT_ID` and `AUTOMATION_NUDGE_PRIVATE_KEY` org secret visibility on `selected`, excluding `automation-runner`, `github-admin`, `github-automation`, private repositories, and every repository in `exclude`. After changing `exclude` or adding a repository, sync both secrets from `repos.json` (requires `admin:org` or a token with org `Secrets: write`):
 
 ```bash
 hack/sync-nudge-secrets.sh --org agent-substrate --file /path/to/automation-runner/repos.json [--dry-run]
 ```
 
-- Keep `owners-bot` and `merge-bot` installed on the same set of repositories (either `All repositories` so new repositories are active automatically without per-repo install edits, or a matching `selected` list).
+- `runner-config list --source=org` (used by `hack/sync-nudge-secrets.sh`) fails if any `exclude` or `repos` entry does not match an active public repository in the organization, catching typos, archived leftovers, and renames before updating org secret visibility.
+- Prefer installing `owners-bot` and `merge-bot` on the same `selected` set of public repositories (and keep any omitted active public repository in `exclude` so `hack/sync-nudge-secrets.sh` does not grant it `AUTOMATION_NUDGE_*`). Setting both installs to `All repositories` removes per-repo install clicks, but it also installs `owners-bot` and `merge-bot` on the three reserved infra repositories at GitHub's layer (leaving `automation-runner`'s own checks as the barrier), posts failing `owners` checks and runs `--sweep-queued` on active public repositories lacking a root `OWNERS` file, and allows an admin of an excluded repository to bypass name-based `exclude` on sweeps by renaming it.
 - Protect `automation-runner` with `protect-main` (pull request, admin review/write control, required `verify` check), `block-extra-branches`, and `block-tags`.
 - Both `reconcile.yaml` and `sweep.yaml` callers and every job inside `runner-reconcile.yaml` and `runner-sweep.yaml` require `github.ref == 'refs/heads/main' && github.run_attempt == 1` so an `actions: write` token cannot replay historical runs at stale `repos.json` or workflow commits. Delete superseded runs on `automation-runner` after opting out a repository or shipping a runner security fix.
 - `automation-runner` passes `secrets: inherit` to `runner-reconcile.yaml` and `runner-sweep.yaml` because GitHub disallows `environment:` on a caller's `uses:` job. Keep unrelated secrets out of `automation-runner`.
@@ -92,7 +94,7 @@ hack/sync-nudge-secrets.sh --org agent-substrate --file /path/to/automation-runn
 ```
 
 - `default` is required and applies to every non-excluded repository without an entry in `repos`.
-- `exclude` is an optional list of bare repository names matched case-insensitively on both dispatch and sweep. The runner repository itself, `github-admin`, and `github-automation` are always excluded and rejected if written in `exclude` or `repos`.
+- `exclude` is an optional list of bare repository names (`.git` suffixes rejected) matched case-insensitively on both dispatch and sweep. The runner repository itself, `github-admin`, and `github-automation` are always excluded and rejected if written in `exclude` or `repos`. Private repositories are excluded unconditionally and should not be listed in a public `repos.json`.
 - `repos` is an optional map of bare repository name to full override object (case-insensitive duplicates and overlap with `exclude` are rejected). Dispatch matching requires exact casing against keys in `repos` so mixed-case inputs cannot fall back to `default`.
 - Each `default` or `repos` object requires `branches` using comma-separated `path.Match` patterns with optional `!` exclusions (`*` does not cross `/`), validated by `ownerscheck.ValidateBranchPatterns`. Keep it aligned with the repository's `require-owners` ruleset.
 - Optional fields are `default_branch` (default `main`), `auto_merge` (default `false`), and `merge_method` (`SQUASH`, `MERGE`, or `REBASE`, default `SQUASH`). Unknown fields, explicit `null`, and blank strings are rejected.

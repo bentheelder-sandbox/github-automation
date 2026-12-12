@@ -40,6 +40,10 @@ die() {
   exit 1
 }
 
+require_arg() {
+  [[ "$2" -ge 2 ]] || die "missing value for $1"
+}
+
 validate_repo() {
   local repo="$1"
   if [[ ! "${repo}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || [[ "/${repo}/" == */./* ]] || [[ "/${repo}/" == */../* ]]; then
@@ -65,7 +69,7 @@ verify_commit_on_main() {
   local repo="$1"
   local sha="$2"
   local cmp status merge_base
-  cmp="$(gh api "repos/${repo}/compare/${sha}...heads/main" --jq '[.status, .merge_base_commit.sha] | @tsv')"
+  cmp="$(gh api "repos/${repo}/compare/${sha}...refs/heads/main" --jq '[.status, .merge_base_commit.sha] | @tsv')"
   IFS=$'\t' read -r status merge_base <<<"${cmp}"
   if [[ ( "${status}" != "identical" && "${status}" != "ahead" ) || "${merge_base}" != "${sha}" ]]; then
     die "commit ${sha} is not on ${repo} main (status=${status}, merge_base=${merge_base})"
@@ -125,8 +129,8 @@ cmd_tag() {
   local remote="${DEFAULT_REMOTE}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --repo) repo="${2:-}"; shift 2 ;;
-      --remote) remote="${2:-}"; shift 2 ;;
+      --repo) require_arg "$1" $#; repo="$2"; shift 2 ;;
+      --remote) require_arg "$1" $#; remote="$2"; shift 2 ;;
       *) die "unknown flag: $1" ;;
     esac
   done
@@ -166,8 +170,8 @@ cmd_move_v1() {
   local remote="${DEFAULT_REMOTE}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --repo) repo="${2:-}"; shift 2 ;;
-      --remote) remote="${2:-}"; shift 2 ;;
+      --repo) require_arg "$1" $#; repo="$2"; shift 2 ;;
+      --remote) require_arg "$1" $#; remote="$2"; shift 2 ;;
       *) die "unknown flag: $1" ;;
     esac
   done
@@ -269,8 +273,8 @@ cmd_bump_runner() {
   local sync_verify="false"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --repo) repo="${2:-}"; shift 2 ;;
-      --runner-dir) runner_dir="${2:-}"; shift 2 ;;
+      --repo) require_arg "$1" $#; repo="$2"; shift 2 ;;
+      --runner-dir) require_arg "$1" $#; runner_dir="$2"; shift 2 ;;
       --sync-verify) sync_verify="true"; shift ;;
       *) die "unknown flag: $1" ;;
     esac
@@ -298,7 +302,7 @@ cmd_purge_runner_runs() {
   local runner_repo="agent-substrate/automation-runner"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --runner-repo) runner_repo="${2:-}"; shift 2 ;;
+      --runner-repo) require_arg "$1" $#; runner_repo="$2"; shift 2 ;;
       *) die "unknown flag: $1" ;;
     esac
   done

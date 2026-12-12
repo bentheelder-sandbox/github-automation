@@ -74,6 +74,15 @@ func TestParseAndSelectRepos(t *testing.T) {
 	if _, err := SelectRepos(cfg, "automation-runner", []string{"bad/name"}); err == nil {
 		t.Fatal("expected error for malformed candidate repository")
 	}
+	if err := VerifyConfiguredReposPresent(cfg, []string{"Substrate", "tmp-repo", "test-repo", "auto-repo", "new-repo"}); err != nil {
+		t.Fatalf("unexpected VerifyConfiguredReposPresent error: %v", err)
+	}
+	if err := VerifyConfiguredReposPresent(cfg, []string{"tmp-repo", "test-repo", "auto-repo"}); err == nil {
+		t.Fatal("expected error for missing exclude repository")
+	}
+	if err := VerifyConfiguredReposPresent(cfg, []string{"substrate", "tmp-repo", "test-repo"}); err == nil {
+		t.Fatal("expected error for missing repos override")
+	}
 
 	invalid := []struct {
 		name string
@@ -197,6 +206,8 @@ func TestResolve(t *testing.T) {
 		{Mode: "reconcile", Repo: "GitHub-Admin", HeadSHA: sha},
 		{Mode: "reconcile", Repo: "github-automation", HeadSHA: sha},
 		{Mode: "reconcile", Repo: "Test-Repo", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "test-repo.git", HeadSHA: sha},
+		{Mode: "reconcile", Repo: "github-admin.GIT", HeadSHA: sha},
 		{Mode: "reconcile", Repo: "test-repo", HeadSHA: strings.Repeat("A", 40)},
 		{Mode: "reconcile", Repo: "test-repo", HeadSHA: sha, PR: "1"},
 		{Mode: "merge-queue", Repo: "test-repo"},

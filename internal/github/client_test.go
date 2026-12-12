@@ -589,11 +589,13 @@ func TestClientHardening(t *testing.T) {
 			switch r.URL.RequestURI() {
 			case "/installation/repositories?per_page=100":
 				w.Header().Set("Link", `<`+srv.URL+`/installation/repositories?page=2>; rel="next"`)
-				_, _ = w.Write([]byte(`{"repositories":[{"id":1,"name":"alpha","owner":{"login":"My-Org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true},{"id":3,"name":"foreign","owner":{"login":"other"}}]}`))
+				_, _ = w.Write([]byte(`{"repositories":[{"id":1,"name":"alpha","owner":{"login":"My-Org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true},{"id":3,"name":"foreign","owner":{"login":"other"}},{"id":6,"name":"secret","owner":{"login":"my-org"},"private":true}]}`))
 			case "/installation/repositories?page=2":
 				_, _ = w.Write([]byte(`{"repositories":[{"id":4,"name":"beta","owner":{"login":"my-org"}},{"id":5,"name":"off","owner":{"login":"my-org"},"disabled":true}]}`))
-			case "/orgs/my-org/repos?type=all&per_page=100":
-				_, _ = w.Write([]byte(`[{"id":1,"name":"alpha","owner":{"login":"my-org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true}]`))
+			case "/orgs/my-org/repos?type=public&per_page=100":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"alpha","owner":{"login":"my-org"}},{"id":2,"name":"old","owner":{"login":"my-org"},"archived":true},{"id":6,"name":"secret","owner":{"login":"my-org"},"private":true}]`))
+			case "/repos/my-org/alpha":
+				_, _ = w.Write([]byte(`{"id":1,"name":"alpha","owner":{"login":"my-org"},"private":false}`))
 			default:
 				http.NotFound(w, r)
 			}
@@ -607,6 +609,10 @@ func TestClientHardening(t *testing.T) {
 		org, err := c.ListOrgRepositories(context.Background(), "my-org")
 		if err != nil || len(org) != 1 || org[0].Name != "alpha" {
 			t.Fatalf("unexpected org repos: %+v err=%v", org, err)
+		}
+		repo, err := c.GetRepository(context.Background(), "my-org", "alpha")
+		if err != nil || repo.ID != 1 || repo.Name != "alpha" {
+			t.Fatalf("unexpected repository metadata: %+v err=%v", repo, err)
 		}
 	})
 }

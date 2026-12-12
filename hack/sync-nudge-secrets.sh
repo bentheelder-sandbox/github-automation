@@ -34,6 +34,10 @@ die() {
   exit 1
 }
 
+require_arg() {
+  [[ "$2" -ge 2 ]] || die "missing value for $1"
+}
+
 validate_name() {
   local label="$1"
   local val="$2"
@@ -50,10 +54,10 @@ main() {
   local dry_run="false"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --org) org="${2:-}"; shift 2 ;;
-      --file) file="${2:-}"; shift 2 ;;
-      --self-repo) self_repo="${2:-}"; shift 2 ;;
-      --bin) bin="${2:-}"; shift 2 ;;
+      --org) require_arg "$1" $#; org="$2"; shift 2 ;;
+      --file) require_arg "$1" $#; file="$2"; shift 2 ;;
+      --self-repo) require_arg "$1" $#; self_repo="$2"; shift 2 ;;
+      --bin) require_arg "$1" $#; bin="$2"; shift 2 ;;
       --dry-run) dry_run="true"; shift ;;
       -h|--help|help) usage; exit 0 ;;
       *) die "unknown flag: $1" ;;
@@ -66,7 +70,7 @@ main() {
   [[ -f "${file}" ]] || die "missing repos config: ${file}"
 
   local abs_file
-  abs_file="$(cd "$(dirname "${file}")" && pwd -P)/$(basename "${file}")"
+  abs_file="$(cd "$(dirname -- "${file}")" && pwd -P)/$(basename -- "${file}")"
 
   local token="${GITHUB_TOKEN:-}"
   if [[ -z "${token}" ]]; then
@@ -98,6 +102,7 @@ main() {
   done <<<"${out}"
   jq -e 'type == "array" and all(.[]; type == "string")' <<<"${repos}" >/dev/null || die "invalid repos output"
   jq -e 'type == "array" and all(.[]; (type == "number") and (. == floor) and (. > 0))' <<<"${repo_ids}" >/dev/null || die "invalid repo_ids output"
+  jq -ne --argjson r "${repos}" --argjson ids "${repo_ids}" '($r | length) == ($ids | length)' >/dev/null || die "repos and repo_ids length mismatch"
 
   printf 'org=%s\nrepos=%s\nrepo_ids=%s\n' "${org}" "${repos}" "${repo_ids}"
   if [[ "${dry_run}" == "true" ]]; then

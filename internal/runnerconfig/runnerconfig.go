@@ -444,6 +444,30 @@ func SelectRepos(cfg *Config, selfRepo string, candidates []string) ([]string, e
 	return selected, nil
 }
 
+// VerifyConfiguredReposPresent fails if any exclude or repos entry does not match a candidate repository.
+func VerifyConfiguredReposPresent(cfg *Config, candidates []string) error {
+	present := make(map[string]struct{}, len(candidates))
+	for _, name := range candidates {
+		present[strings.ToLower(name)] = struct{}{}
+	}
+	for _, name := range cfg.Exclude {
+		if _, ok := present[strings.ToLower(name)]; !ok {
+			return fmt.Errorf("exclude entry %q does not match any active public repository", name)
+		}
+	}
+	repos := make([]string, 0, len(cfg.Repos))
+	for name := range cfg.Repos {
+		repos = append(repos, name)
+	}
+	slices.Sort(repos)
+	for _, name := range repos {
+		if _, ok := present[strings.ToLower(name)]; !ok {
+			return fmt.Errorf("repos override %q does not match any active public repository", name)
+		}
+	}
+	return nil
+}
+
 // Resolve validates untrusted dispatch inputs against defaults, opt-outs, and overrides.
 func Resolve(cfg *Config, selfRepo string, in DispatchInput) (ResolvedDispatch, error) {
 	if err := ValidateBareName(selfRepo); err != nil {
@@ -646,6 +670,9 @@ func validateConfigurableRepoName(name, selfRepo, reason string) error {
 func ValidateBareName(name string) error {
 	if name == "" || name == "." || name == ".." {
 		return errors.New("must be a bare repository name")
+	}
+	if strings.HasSuffix(strings.ToLower(name), ".git") {
+		return errors.New("must not end with .git")
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]

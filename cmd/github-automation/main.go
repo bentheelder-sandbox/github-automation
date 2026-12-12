@@ -360,6 +360,9 @@ func runOwnersCheck(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
+	if err := verifyTargetRepo(ctx, client, owner, repo); err != nil {
+		return err
+	}
 	opts := ownerscheck.Options{
 		Owner:          owner,
 		Repo:           repo,
@@ -529,6 +532,9 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
+	if err := verifyTargetRepo(ctx, client, owner, repo); err != nil {
+		return err
+	}
 	if *commentID > 0 {
 		cm, err := client.GetIssueComment(ctx, owner, repo, *commentID)
 		if err != nil {
@@ -565,6 +571,23 @@ func runMergeQueue(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	for _, a := range actions {
 		fmt.Fprintf(stdout, "PR #%d: %s (%s)\n", a.PRNumber, a.Action, a.Reason)
+	}
+	return nil
+}
+
+func verifyTargetRepo(ctx context.Context, client *gh.Client, owner, repo string) error {
+	meta, err := client.GetRepository(ctx, owner, repo)
+	if err != nil {
+		return fmt.Errorf("fetch repository metadata for %s/%s: %w", owner, repo, err)
+	}
+	if !strings.EqualFold(meta.Owner.Login, owner) || meta.Name != repo {
+		return fmt.Errorf("repository %s/%s resolved to %s/%s", owner, repo, meta.Owner.Login, meta.Name)
+	}
+	if meta.Private {
+		return fmt.Errorf("refusing private repository %s/%s", owner, repo)
+	}
+	if meta.Archived || meta.Disabled {
+		return fmt.Errorf("refusing inactive repository %s/%s", owner, repo)
 	}
 	return nil
 }
@@ -682,6 +705,11 @@ func runRunnerConfig(ctx context.Context, args []string, stdout, stderr io.Write
 		selected, err := runnerconfig.SelectRepos(cfg, *selfRepo, candidates)
 		if err != nil {
 			return err
+		}
+		if *source == "org" {
+			if err := runnerconfig.VerifyConfiguredReposPresent(cfg, candidates); err != nil {
+				return err
+			}
 		}
 		ids := make([]int64, 0, len(selected))
 		for _, name := range selected {

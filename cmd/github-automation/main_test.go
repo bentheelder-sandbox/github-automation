@@ -83,6 +83,12 @@ func TestRecordedEventReplay(t *testing.T) {
 			_, _ = w.Write([]byte(`{"total_count":5,"repositories":[{"id":101,"name":"test-repo","owner":{"login":"agent-substrate"}},{"id":102,"name":"substrate","owner":{"login":"agent-substrate"}},{"id":103,"name":"archived-repo","owner":{"login":"agent-substrate"},"archived":true},{"id":104,"name":"other-org-repo","owner":{"login":"other-org"}},{"id":105,"name":"automation-runner","owner":{"login":"agent-substrate"}}]}`))
 		case r.URL.Path == "/orgs/agent-substrate/repos":
 			_, _ = w.Write([]byte(`[{"id":101,"name":"test-repo","owner":{"login":"agent-substrate"}},{"id":106,"name":"env","owner":{"login":"agent-substrate"}},{"id":102,"name":"substrate","owner":{"login":"agent-substrate"}},{"id":107,"name":"github-admin","owner":{"login":"agent-substrate"}}]`))
+		case r.URL.Path == "/repos/agent-substrate/substrate":
+			_, _ = w.Write([]byte(`{"id":1,"name":"substrate","owner":{"login":"agent-substrate"}}`))
+		case r.URL.Path == "/repos/agent-substrate/secret-repo":
+			_, _ = w.Write([]byte(`{"id":2,"name":"secret-repo","owner":{"login":"agent-substrate"},"private":true}`))
+		case r.URL.Path == "/repos/agent-substrate/old-alias":
+			_, _ = w.Write([]byte(`{"id":3,"name":"new-name","owner":{"login":"agent-substrate"}}`))
 		case r.URL.Path == "/repos/agent-substrate/substrate/pulls/42":
 			_, _ = w.Write([]byte(`{
 				"number":42,"node_id":"PR_42","state":"open","body":"Fixes #100\n","commits":1,"changed_files":1,
@@ -239,6 +245,16 @@ func TestRecordedEventReplay(t *testing.T) {
 		}
 		if out.String() != "repos=[\"env\",\"test-repo\"]\nrepo_ids=[106,101]\nsince=45m\n" {
 			t.Fatalf("unexpected org list output: %q", out.String())
+		}
+		staleCfg := writeEvent("stale-repos.json", `{"default":{"branches":"main"},"exclude":["missing-repo"]}`)
+		if err := run(context.Background(), []string{"runner-config", "list", "--file=" + staleCfg, "--self-repo=automation-runner", "--owner=agent-substrate", "--source=org"}, &out, &errBuf); err == nil {
+			t.Fatal("expected error for stale exclude entry with --source=org")
+		}
+		if err := run(context.Background(), []string{"owners-check", "--event-path=", "--repo=agent-substrate/secret-repo", "--branches=main", "--sweep"}, &out, &errBuf); err == nil {
+			t.Fatal("expected error for private repository")
+		}
+		if err := run(context.Background(), []string{"merge-queue", "--event-path=", "--repo=agent-substrate/old-alias", "--branches=main", "--sweep-queued"}, &out, &errBuf); err == nil {
+			t.Fatal("expected error for renamed repository alias")
 		}
 	})
 
@@ -411,6 +427,8 @@ func TestOwnersCheckSynchronizeEvaluatesBeforeSHA(t *testing.T) {
 				"pageInfo":{"hasNextPage":false,"endCursor":""},
 				"nodes":[{"number":43,"headRefOid":"oldsha"}]
 			}}}}`))
+		case r.URL.Path == "/repos/o/r":
+			_, _ = w.Write([]byte(`{"id":1,"name":"r","owner":{"login":"o"}}`))
 		case r.URL.Path == "/repos/o/r/pulls/42":
 			if errOnce {
 				errOnce = false

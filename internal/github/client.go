@@ -440,6 +440,7 @@ type Repository struct {
 	Owner    struct {
 		Login string `json:"login"`
 	} `json:"owner"`
+	Private  bool `json:"private"`
 	Archived bool `json:"archived"`
 	Disabled bool `json:"disabled"`
 }
@@ -633,7 +634,17 @@ type OpenPullRequestSummary struct {
 	IsDraft     bool
 }
 
-// ListInstallationRepositories returns active repositories owned by owner in the current App installation
+// GetRepository fetches metadata for owner/repo
+func (c *Client) GetRepository(ctx context.Context, owner, repo string) (*Repository, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s", c.baseURL, url.PathEscape(owner), url.PathEscape(repo))
+	var out Repository
+	if _, err := c.doJSON(ctx, http.MethodGet, u, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListInstallationRepositories returns active public repositories owned by owner in the current App installation
 func (c *Client) ListInstallationRepositories(ctx context.Context, owner string) ([]Repository, error) {
 	next := fmt.Sprintf("%s/installation/repositories?per_page=100", c.baseURL)
 	var all []Repository
@@ -658,9 +669,9 @@ func (c *Client) ListInstallationRepositories(ctx context.Context, owner string)
 	return filterActiveOrgRepos(all, owner), nil
 }
 
-// ListOrgRepositories returns active repositories owned by org
+// ListOrgRepositories returns active public repositories owned by org
 func (c *Client) ListOrgRepositories(ctx context.Context, org string) ([]Repository, error) {
-	u := fmt.Sprintf("%s/orgs/%s/repos?type=all&per_page=100", c.baseURL, url.PathEscape(org))
+	u := fmt.Sprintf("%s/orgs/%s/repos?type=public&per_page=100", c.baseURL, url.PathEscape(org))
 	all, err := getPaginated[Repository](ctx, c, u, 20)
 	if err != nil {
 		return nil, err
@@ -671,7 +682,7 @@ func (c *Client) ListOrgRepositories(ctx context.Context, org string) ([]Reposit
 func filterActiveOrgRepos(repos []Repository, owner string) []Repository {
 	out := make([]Repository, 0, len(repos))
 	for _, r := range repos {
-		if !strings.EqualFold(r.Owner.Login, owner) || r.Archived || r.Disabled {
+		if !strings.EqualFold(r.Owner.Login, owner) || r.Private || r.Archived || r.Disabled {
 			continue
 		}
 		out = append(out, r)
