@@ -1325,6 +1325,32 @@ func (c *Client) UpdateIssueComment(ctx context.Context, owner, repo string, com
 	return &cm, nil
 }
 
+// ListRepoLabels lists all labels configured on a repository
+func (c *Client) ListRepoLabels(ctx context.Context, owner, repo string) ([]Label, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/labels?per_page=100", c.baseURL, url.PathEscape(owner), url.PathEscape(repo))
+	return getPaginated[Label](ctx, c, u, 20)
+}
+
+// AddLabels applies one or more labels to an issue or pull request
+func (c *Client) AddLabels(ctx context.Context, owner, repo string, number int, labels []string) error {
+	if len(labels) == 0 {
+		return nil
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/labels", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number)
+	_, err := c.doJSON(ctx, http.MethodPost, u, map[string][]string{"labels": labels}, nil)
+	return err
+}
+
+// RemoveLabel removes a single label from an issue or pull request, ignoring 404 if already absent
+func (c *Client) RemoveLabel(ctx context.Context, owner, repo string, number int, name string) error {
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/labels/%s", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number, url.PathEscape(name))
+	_, err := c.doJSON(ctx, http.MethodDelete, u, nil, nil)
+	if err != nil && c.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // ClosePullRequest closes a pull request
 func (c *Client) ClosePullRequest(ctx context.Context, owner, repo string, number int) error {
 	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number)
