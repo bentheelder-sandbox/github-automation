@@ -715,10 +715,12 @@ func (i *Issue) HasLabel(name string) bool {
 
 // IssueComment represents an issue or PR comment
 type IssueComment struct {
-	ID       int64  `json:"id"`
-	IssueURL string `json:"issue_url"`
-	Body     string `json:"body"`
-	User     User   `json:"user"`
+	ID        int64  `json:"id"`
+	IssueURL  string `json:"issue_url"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+	User      User   `json:"user"`
 }
 
 // CheckRunOutput holds the title and markdown summary for a check run
@@ -1213,6 +1215,112 @@ func (c *Client) ListHeadRefForcePushes(ctx context.Context, owner, repo string,
 	return nil, fmt.Errorf("PR #%d head_ref_force_pushed timeline exceeded 20 pages; failing closed", number)
 }
 
+// LatestLabelEventAt returns the timestamp of the latest labeled or unlabeled
+// timeline event matching labelName (case-insensitive) on a PR, or zero if none exist.
+// Fails closed on missing/null nodes, unexpected types, invalid timestamps, or pagination overflow.
+func (c *Client) LatestLabelEventAt(ctx context.Context, owner, repo string, number int, labelName string) (time.Time, error) {
+	const q = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100, before: $cursor) {
+        pageInfo {
+          hasPreviousPage
+          startCursor
+        }
+        nodes {
+          __typename
+          ... on LabeledEvent {
+            createdAt
+            label {
+              name
+            }
+          }
+          ... on UnlabeledEvent {
+            createdAt
+            label {
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+	type labelNode struct {
+		TypeName  string `json:"__typename"`
+		CreatedAt string `json:"createdAt"`
+		Label     *struct {
+			Name string `json:"name"`
+		} `json:"label"`
+	}
+	var cursor string
+	for page := 0; page < 20; page++ {
+		vars := map[string]any{"owner": owner, "repo": repo, "number": number}
+		if cursor != "" {
+			vars["cursor"] = cursor
+		}
+		var resp struct {
+			Repository *struct {
+				PullRequest *struct {
+					TimelineItems *struct {
+						PageInfo struct {
+							HasPreviousPage bool   `json:"hasPreviousPage"`
+							StartCursor     string `json:"startCursor"`
+						} `json:"pageInfo"`
+						Nodes []*labelNode `json:"nodes"`
+					} `json:"timelineItems"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		if err := c.GraphQLQuery(ctx, q, vars, &resp); err != nil {
+			return time.Time{}, fmt.Errorf("failed to query label timeline items: %w", err)
+		}
+		if resp.Repository == nil {
+			return time.Time{}, fmt.Errorf("repository %s/%s not found", owner, repo)
+		}
+		if resp.Repository.PullRequest == nil {
+			return time.Time{}, fmt.Errorf("PR #%d not found", number)
+		}
+		items := resp.Repository.PullRequest.TimelineItems
+		if items == nil {
+			return time.Time{}, fmt.Errorf("PR #%d timelineItems missing; failing closed", number)
+		}
+		if items.Nodes == nil {
+			return time.Time{}, fmt.Errorf("PR #%d timelineItems nodes missing; failing closed", number)
+		}
+		var latest time.Time
+		for _, node := range items.Nodes {
+			if node == nil {
+				return time.Time{}, fmt.Errorf("PR #%d returned null label timeline node; failing closed", number)
+			}
+			if node.TypeName != "LabeledEvent" && node.TypeName != "UnlabeledEvent" {
+				return time.Time{}, fmt.Errorf("PR #%d returned unexpected label timeline node type %q; failing closed", number, node.TypeName)
+			}
+			if node.CreatedAt == "" {
+				return time.Time{}, fmt.Errorf("PR #%d label timeline event is missing createdAt; failing closed", number)
+			}
+			ts, err := time.Parse(time.RFC3339Nano, node.CreatedAt)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("PR #%d invalid label timeline createdAt %q: %w", number, node.CreatedAt, err)
+			}
+			if node.Label != nil && strings.EqualFold(node.Label.Name, labelName) && ts.After(latest) {
+				latest = ts
+			}
+		}
+		if !latest.IsZero() {
+			return latest, nil
+		}
+		if !items.PageInfo.HasPreviousPage {
+			return time.Time{}, nil
+		}
+		if items.PageInfo.StartCursor == "" {
+			return time.Time{}, fmt.Errorf("PR #%d label timeline pagination missing startCursor; failing closed", number)
+		}
+		cursor = items.PageInfo.StartCursor
+	}
+	return time.Time{}, fmt.Errorf("PR #%d label timeline exceeded 20 pages; failing closed", number)
+}
+
 // CreateCheckRun publishes a Check Run on req.HeadSHA, retrying transient 429/5xx responses
 func (c *Client) CreateCheckRun(ctx context.Context, owner, repo string, req CheckRunRequest) (*CheckRun, error) {
 	u := fmt.Sprintf("%s/repos/%s/%s/check-runs", c.baseURL, url.PathEscape(owner), url.PathEscape(repo))
@@ -1323,6 +1431,32 @@ func (c *Client) UpdateIssueComment(ctx context.Context, owner, repo string, com
 		return nil, err
 	}
 	return &cm, nil
+}
+
+// ListRepoLabels lists all labels configured on a repository
+func (c *Client) ListRepoLabels(ctx context.Context, owner, repo string) ([]Label, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/labels?per_page=100", c.baseURL, url.PathEscape(owner), url.PathEscape(repo))
+	return getPaginated[Label](ctx, c, u, 20)
+}
+
+// AddLabels applies one or more labels to an issue or pull request, retrying transient 429/5xx responses
+func (c *Client) AddLabels(ctx context.Context, owner, repo string, number int, labels []string) error {
+	if len(labels) == 0 {
+		return nil
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/labels", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number)
+	_, err := c.doJSONWithRetry(ctx, http.MethodPost, u, map[string][]string{"labels": labels}, nil, true)
+	return err
+}
+
+// RemoveLabel removes a single label from an issue or pull request, retrying transient 429/5xx responses and ignoring 404
+func (c *Client) RemoveLabel(ctx context.Context, owner, repo string, number int, name string) error {
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/labels/%s", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number, url.PathEscape(name))
+	_, err := c.doJSONWithRetry(ctx, http.MethodDelete, u, nil, nil, true)
+	if err != nil && c.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // ClosePullRequest closes a pull request
