@@ -505,66 +505,30 @@ func Run(ctx context.Context, client Client, opts Options) ([]PRAction, error) {
 	return actions, errors.Join(errs...)
 }
 
-type cachedTree struct {
-	entries   []gh.TreeEntry
-	truncated bool
-}
-
 // readCacheClient caches immutable SHA-addressed tree and file reads within one Run call
-// so --sweep-queued and shared-SHA multi-PR reconciles do not refetch OWNERS per PR.
+// via owners.ReadCache so --sweep-queued and shared-SHA multi-PR reconciles do not refetch OWNERS per PR.
 type readCacheClient struct {
 	Client
-	trees  map[string]cachedTree
-	nonRec map[string]cachedTree
-	files  map[string][]byte
+	reads *owners.ReadCache
 }
 
 func newReadCacheClient(base Client) *readCacheClient {
 	return &readCacheClient{
 		Client: base,
-		trees:  make(map[string]cachedTree),
-		nonRec: make(map[string]cachedTree),
-		files:  make(map[string][]byte),
+		reads:  owners.NewReadCache(),
 	}
 }
 
 func (c *readCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
-	key := owner + "/" + repo + ":" + sha
-	if t, ok := c.trees[key]; ok {
-		return slices.Clone(t.entries), t.truncated, nil
-	}
-	entries, truncated, err := c.Client.ListTree(ctx, owner, repo, sha)
-	if err != nil {
-		return nil, false, err
-	}
-	c.trees[key] = cachedTree{entries: slices.Clone(entries), truncated: truncated}
-	return entries, truncated, nil
+	return c.reads.ListTree(ctx, c.Client, owner, repo, sha)
 }
 
 func (c *readCacheClient) ListTreeNonRecursive(ctx context.Context, owner, repo, treeSHA string) ([]gh.TreeEntry, bool, error) {
-	key := owner + "/" + repo + ":" + treeSHA
-	if t, ok := c.nonRec[key]; ok {
-		return slices.Clone(t.entries), t.truncated, nil
-	}
-	entries, truncated, err := c.Client.ListTreeNonRecursive(ctx, owner, repo, treeSHA)
-	if err != nil {
-		return nil, false, err
-	}
-	c.nonRec[key] = cachedTree{entries: slices.Clone(entries), truncated: truncated}
-	return entries, truncated, nil
+	return c.reads.ListTreeNonRecursive(ctx, c.Client, owner, repo, treeSHA)
 }
 
 func (c *readCacheClient) GetFileRaw(ctx context.Context, owner, repo, ref, filePath string) ([]byte, error) {
-	key := owner + "/" + repo + ":" + ref + ":" + filePath
-	if data, ok := c.files[key]; ok {
-		return slices.Clone(data), nil
-	}
-	data, err := c.Client.GetFileRaw(ctx, owner, repo, ref, filePath)
-	if err != nil {
-		return nil, err
-	}
-	c.files[key] = slices.Clone(data)
-	return data, nil
+	return c.reads.GetFileRaw(ctx, c.Client, owner, repo, ref, filePath)
 }
 
 type checkState int

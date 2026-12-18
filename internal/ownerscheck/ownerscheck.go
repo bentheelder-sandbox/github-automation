@@ -155,7 +155,7 @@ type Result struct {
 
 // Run evaluates OWNERS for a PR (across all open PRs sharing its head SHA), HeadSHA, or merge_group
 func Run(ctx context.Context, client Client, opts Options) (*Result, error) {
-	return runInternal(ctx, client, opts, false, nil, time.Time{})
+	return runInternal(ctx, newReadCacheClient(client), opts, false, nil, time.Time{})
 }
 
 type markInProgressError struct {
@@ -690,23 +690,32 @@ func checkSweepRateLimit(client Client, configuredFloor int) error {
 	return nil
 }
 
-// mergeGroupCacheClient shares immutable SHA-addressed tree/file caches with sweepCacheClient
-// without caching mutable GetBranchHeadSHA calls needed by runMergeGroupWithRetry.
-type mergeGroupCacheClient struct {
+// readCacheClient shares immutable SHA-addressed git tree and file caches via owners.ReadCache
+// without caching mutable GetBranchHeadSHA calls.
+type readCacheClient struct {
 	Client
-	cache *sweepCacheClient
+	reads *owners.ReadCache
 }
 
-func (c *mergeGroupCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
-	return c.cache.ListTree(ctx, owner, repo, sha)
+func newReadCacheClient(base Client) Client {
+	switch base.(type) {
+	case *readCacheClient, *sweepCacheClient:
+		return base
+	default:
+		return &readCacheClient{Client: base, reads: owners.NewReadCache()}
+	}
 }
 
-func (c *mergeGroupCacheClient) ListTreeNonRecursive(ctx context.Context, owner, repo, treeSHA string) ([]gh.TreeEntry, bool, error) {
-	return c.cache.ListTreeNonRecursive(ctx, owner, repo, treeSHA)
+func (c *readCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
+	return c.reads.ListTree(ctx, c.Client, owner, repo, sha)
 }
 
-func (c *mergeGroupCacheClient) GetFileRaw(ctx context.Context, owner, repo, ref, filePath string) ([]byte, error) {
-	return c.cache.GetFileRaw(ctx, owner, repo, ref, filePath)
+func (c *readCacheClient) ListTreeNonRecursive(ctx context.Context, owner, repo, treeSHA string) ([]gh.TreeEntry, bool, error) {
+	return c.reads.ListTreeNonRecursive(ctx, c.Client, owner, repo, treeSHA)
+}
+
+func (c *readCacheClient) GetFileRaw(ctx context.Context, owner, repo, ref, filePath string) ([]byte, error) {
+	return c.reads.GetFileRaw(ctx, c.Client, owner, repo, ref, filePath)
 }
 
 func sweepMergeGroups(ctx context.Context, client Client, cache *sweepCacheClient, opts Options, now func() time.Time) ([]*Result, bool, error) {
@@ -746,7 +755,7 @@ func sweepMergeGroups(ctx context.Context, client Client, cache *sweepCacheClien
 	if checkName == "" {
 		checkName = DefaultCheckName
 	}
-	mgClient := &mergeGroupCacheClient{Client: client, cache: cache}
+	mgClient := &readCacheClient{Client: client, reads: cache.reads}
 	mgStartedAt := now()
 	seenHeads := make(map[string]struct{})
 	var (
@@ -863,11 +872,6 @@ func mergeGroupNeedsBackfill(ctx context.Context, client Client, opts Options, c
 	return true, nil
 }
 
-type cachedTree struct {
-	entries   []gh.TreeEntry
-	truncated bool
-}
-
 type flightCall[T any] struct {
 	done chan struct{}
 	val  T
@@ -945,26 +949,18 @@ func (fc *flightCache[T]) do(ctx context.Context, key string, fn func() (T, erro
 // across one RunSweep invocation so large repos do not refetch OWNERS trees or merge-queue refs per PR.
 type sweepCacheClient struct {
 	Client
+	reads        *owners.ReadCache
 	branchSHAs   *flightCache[string]
-	trees        *flightCache[cachedTree]
-	nonRec       *flightCache[cachedTree]
-	files        *flightCache[[]byte]
 	matchingRefs *flightCache[[]gh.GitRef]
 }
 
 func newSweepCacheClient(base Client) *sweepCacheClient {
 	return &sweepCacheClient{
 		Client:       base,
+		reads:        owners.NewReadCache(),
 		branchSHAs:   newFlightCache[string](),
-		trees:        newFlightCache[cachedTree](),
-		nonRec:       newFlightCache[cachedTree](),
-		files:        newFlightCache[[]byte](),
 		matchingRefs: newFlightCache[[]gh.GitRef](),
 	}
-}
-
-func cloneCachedTree(t cachedTree) cachedTree {
-	return cachedTree{entries: slices.Clone(t.entries), truncated: t.truncated}
 }
 
 func (c *sweepCacheClient) GetBranchHeadSHA(ctx context.Context, owner, repo, branch string) (string, error) {
@@ -978,7 +974,7 @@ func (c *sweepCacheClient) GetBranchHeadSHA(ctx context.Context, owner, repo, br
 	}, func(s string) string { return s })
 }
 
-// ListMatchingRefs caches active merge-queue refs for the PR sweep only (mergeGroupCacheClient
+// ListMatchingRefs caches active merge-queue refs for the PR sweep only (readCacheClient
 // bypasses this method). PR head SHAs come from the prListStartedAt open-PR snapshot, so caching
 // refs for isActiveMergeQueueHead cannot miss a merge-group head created after the snapshot.
 func (c *sweepCacheClient) ListMatchingRefs(ctx context.Context, owner, repo, prefix string) ([]gh.GitRef, error) {
@@ -989,28 +985,15 @@ func (c *sweepCacheClient) ListMatchingRefs(ctx context.Context, owner, repo, pr
 }
 
 func (c *sweepCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
-	key := owner + "/" + repo + ":" + sha
-	t, err := c.trees.do(ctx, key, func() (cachedTree, error) {
-		entries, truncated, err := c.Client.ListTree(ctx, owner, repo, sha)
-		return cachedTree{entries: entries, truncated: truncated}, err
-	}, cloneCachedTree)
-	return t.entries, t.truncated, err
+	return c.reads.ListTree(ctx, c.Client, owner, repo, sha)
 }
 
 func (c *sweepCacheClient) ListTreeNonRecursive(ctx context.Context, owner, repo, treeSHA string) ([]gh.TreeEntry, bool, error) {
-	key := owner + "/" + repo + ":" + treeSHA
-	t, err := c.nonRec.do(ctx, key, func() (cachedTree, error) {
-		entries, truncated, err := c.Client.ListTreeNonRecursive(ctx, owner, repo, treeSHA)
-		return cachedTree{entries: entries, truncated: truncated}, err
-	}, cloneCachedTree)
-	return t.entries, t.truncated, err
+	return c.reads.ListTreeNonRecursive(ctx, c.Client, owner, repo, treeSHA)
 }
 
 func (c *sweepCacheClient) GetFileRaw(ctx context.Context, owner, repo, ref, filePath string) ([]byte, error) {
-	key := owner + "/" + repo + ":" + ref + ":" + filePath
-	return c.files.do(ctx, key, func() ([]byte, error) {
-		return c.Client.GetFileRaw(ctx, owner, repo, ref, filePath)
-	}, slices.Clone[[]byte])
+	return c.reads.GetFileRaw(ctx, c.Client, owner, repo, ref, filePath)
 }
 
 func runFromPR(ctx context.Context, client Client, opts Options, markInProgress func(string) error) (*Result, error) {
@@ -1449,7 +1432,8 @@ func verifyPRSnapshot(before, after *gh.PullRequest, holdLabel string) error {
 	case after.Base.Ref != before.Base.Ref:
 		return &snapshotDriftError{msg: fmt.Sprintf("PR #%d base ref changed from %q to %q during evaluation", before.Number, before.Base.Ref, after.Base.Ref)}
 	case after.User.ID != before.User.ID || !strings.EqualFold(after.User.Login, before.User.Login) || !strings.EqualFold(after.User.Type, before.User.Type):
-		return &snapshotDriftError{msg: fmt.Sprintf("PR #%d author changed during evaluation", before.Number)}
+		return &snapshotDriftError{msg: fmt.Sprintf("PR #%d author changed from %q (id=%d, type=%q) to %q (id=%d, type=%q) during evaluation",
+			before.Number, before.User.Login, before.User.ID, before.User.Type, after.User.Login, after.User.ID, after.User.Type)}
 	case after.ChangedFiles != before.ChangedFiles:
 		return &snapshotDriftError{msg: fmt.Sprintf("PR #%d changed file count changed from %d to %d during evaluation", before.Number, before.ChangedFiles, after.ChangedFiles)}
 	case after.Commits != before.Commits:
@@ -1640,13 +1624,13 @@ func evaluatePRWithOpts(ctx context.Context, client PRClient, opts Options, pr *
 		if !dec.Held && len(dec.Uncovered) == 0 {
 			// author self-approval still requires an approving review from another OWNERS member
 			peerLogins := peerApprovalLogins(dec.ValidApprovals)
-			hasPeerReview, incompleteReason, err := tree.HasAnyMember(ctx, client, owner, repo, peerLogins)
+			lookup, err := tree.LookupAnyMember(ctx, client, peerLogins)
 			if err != nil {
 				return dec, nil, fmt.Errorf("failed to check peer OWNERS membership for branch %q: %w", pr.Base.Ref, err)
 			}
-			dec.NeedsPeerReview = !hasPeerReview
-			if !hasPeerReview && incompleteReason != "" {
-				dec.PeerLookupNote = incompleteReason
+			dec.NeedsPeerReview = !lookup.Matched
+			if !lookup.Matched {
+				dec.PeerLookupNote = formatPeerLookupNote(lookup)
 			}
 		}
 	}
@@ -1678,6 +1662,17 @@ func evaluatePRWithOpts(ctx context.Context, client PRClient, opts Options, pr *
 		}
 	}
 	return dec, pathSet, nil
+}
+
+func formatPeerLookupNote(r owners.MemberLookupResult) string {
+	switch {
+	case r.Truncated:
+		return "git tree was truncated; only root and ancestor OWNERS files were checked"
+	case r.Capped:
+		return fmt.Sprintf("sibling OWNERS scan reached the %d-file cap; only root, ancestor, and the first %d sibling OWNERS files were checked", r.Limit, r.Limit)
+	default:
+		return ""
+	}
 }
 
 func isHumanUser(u gh.User) bool {
@@ -1742,11 +1737,15 @@ func evaluateReviews(reviews []gh.Review, headSHA string, prAuthorID int64, last
 			})
 			continue
 		}
-		if isBotUser(rev.User) {
+		if !isHumanUser(rev.User) {
+			reason := "bot reviews are not counted"
+			if !isBotUser(rev.User) {
+				reason = fmt.Sprintf("non-user reviews (%q) are not counted", rev.User.Type)
+			}
 			skipped = append(skipped, SkippedReview{
 				Login:    rev.User.Login,
 				ReviewID: rev.ID,
-				Reason:   "bot reviews are not counted",
+				Reason:   reason,
 			})
 			continue
 		}

@@ -372,12 +372,12 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("area owner approves area path", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 1, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main", SHA: "stalebase"}, Head: gh.PullRequestRef{SHA: "head1"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 100, User: gh.User{ID: 20, Login: "NetOwner"}, State: "APPROVED", CommitID: "head1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[1] = []gh.Review{{ID: 100, User: gh.User{ID: 20, Login: "NetOwner", Type: "User"}, State: "APPROVED", CommitID: "head1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		fixedNow := time.Date(2026, 12, 10, 4, 30, 0, 0, time.UTC)
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, nowFn: func() time.Time { return fixedNow }})
@@ -392,12 +392,12 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("self-approval blocked for PR author only and invalid author ID fails closed", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[2] = &gh.PullRequest{
-			Number: 2, State: "open", User: gh.User{ID: 20, Login: "netowner"},
+			Number: 2, State: "open", User: gh.User{ID: 20, Login: "netowner", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head2"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[2] = []gh.Review{{ID: 101, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head2", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[2] = []gh.Review{{ID: 101, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head2", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 2})
 		if err != nil {
@@ -425,12 +425,12 @@ func TestOwnersCheckRules(t *testing.T) {
 		mkPR := func(submittedAt string, changedAt time.Time, changedErr error) *fakeClient {
 			fc := baseFixture()
 			fc.prs[2] = &gh.PullRequest{
-				Number: 2, State: "open", User: gh.User{ID: 10, Login: "author"},
+				Number: 2, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 				Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head2"},
 				Commits: 1, ChangedFiles: 1,
 			}
 			fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-			fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head2", SubmittedAt: submittedAt}}
+			fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head2", SubmittedAt: submittedAt}}
 			fc.baseRefChanged[2] = changedAt
 			fc.baseRefChangedErr[2] = changedErr
 			return fc
@@ -457,15 +457,15 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("later CHANGES_REQUESTED revokes prior APPROVED, COMMENTED does not", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[3] = &gh.PullRequest{
-			Number: 3, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 3, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head3"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[3] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
 		fc.reviews[3] = []gh.Review{
-			{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head3", SubmittedAt: "2026-12-09T01:00:00Z"},
-			{ID: 2, User: gh.User{ID: 20, Login: "netowner"}, State: "CHANGES_REQUESTED", CommitID: "head3", SubmittedAt: "2026-12-09T01:05:00Z"},
-			{ID: 3, User: gh.User{ID: 20, Login: "netowner"}, State: "COMMENTED", CommitID: "head3", SubmittedAt: "2026-12-09T01:06:00Z"},
+			{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head3", SubmittedAt: "2026-12-09T01:00:00Z"},
+			{ID: 2, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "CHANGES_REQUESTED", CommitID: "head3", SubmittedAt: "2026-12-09T01:05:00Z"},
+			{ID: 3, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "COMMENTED", CommitID: "head3", SubmittedAt: "2026-12-09T01:06:00Z"},
 		}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 3})
@@ -480,12 +480,12 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("rename requires coverage for both old and new paths", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[4] = &gh.PullRequest{
-			Number: 4, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 4, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head4"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[4] = []gh.PullRequestFile{{Filename: "pkg/net/moved.go", PreviousFilename: "pkg/api/old.go", Status: "renamed"}}
-		fc.reviews[4] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head4", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[4] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head4", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 4})
 		if err != nil {
@@ -503,13 +503,13 @@ func TestOwnersCheckRules(t *testing.T) {
 		// .github/OWNERS and workflows still require root approver even when netowner approves
 		fc := baseFixture()
 		fc.prs[5] = &gh.PullRequest{
-			Number: 5, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 5, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head5"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[5] = []gh.PullRequestFile{{Filename: ".github/OWNERS"}}
 		fc.owners["head5"] = map[string][]byte{".github/OWNERS": []byte("approvers:\n  - netowner\n")}
-		fc.reviews[5] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head5", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[5] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head5", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 5})
 		if err != nil {
@@ -528,13 +528,13 @@ func TestOwnersCheckRules(t *testing.T) {
 		// valid subdirectory OWNERS addition/edit can be approved by directory approver (netowner)
 		fcSub := baseFixture()
 		fcSub.prs[6] = &gh.PullRequest{
-			Number: 6, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 6, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head6"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcSub.files[6] = []gh.PullRequestFile{{Filename: "pkg/net/sub/OWNERS"}}
 		fcSub.owners["head6"] = map[string][]byte{"pkg/net/sub/OWNERS": []byte("approvers:\n  - subowner\n")}
-		fcSub.reviews[6] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head6", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcSub.reviews[6] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head6", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		resSub, err := Run(context.Background(), fcSub, Options{Owner: "o", Repo: "r", PRNumber: 6})
 		if err != nil || !resSub.Approved {
@@ -544,13 +544,13 @@ func TestOwnersCheckRules(t *testing.T) {
 		// invalid subdirectory OWNERS syntax at PR head publishes completed/failure without failing Run/RunSweep
 		fcBad := baseFixture()
 		fcBad.prs[7] = &gh.PullRequest{
-			Number: 7, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 7, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head7"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcBad.files[7] = []gh.PullRequestFile{{Filename: "pkg/net/OWNERS"}}
 		fcBad.owners["head7"] = map[string][]byte{"pkg/net/OWNERS": []byte("labels:\n  - area/net\n")}
-		fcBad.reviews[7] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head7", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcBad.reviews[7] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head7", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		resBad, err := Run(context.Background(), fcBad, Options{Owner: "o", Repo: "r", PRNumber: 7})
 		if err != nil {
@@ -567,13 +567,13 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("hold label blocks approval", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[6] = &gh.PullRequest{
-			Number: 6, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 6, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head6"},
 			Labels:  []gh.Label{{Name: DefaultHoldLabel}},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[6] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[6] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "head6", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[6] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "head6", SubmittedAt: "2026-12-09T01:00:00Z"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 6})
 		if err != nil {
@@ -592,19 +592,19 @@ func TestOwnersCheckRules(t *testing.T) {
 		fc.branchSHAs["release-1.1"] = "livebase111"
 		fc.openBySHA["sharedsha"] = []int{10, 11}
 		fc.prs[10] = &gh.PullRequest{
-			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a"},
+			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sharedsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.prs[11] = &gh.PullRequest{
-			Number: 11, State: "open", User: gh.User{ID: 1, Login: "a"},
+			Number: 11, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "release-1.1"}, Head: gh.PullRequestRef{SHA: "sharedsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[10] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
 		fc.files[11] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
 		// only PR #10 is approved; PR #11 is not
-		fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "sharedsha"}}
+		fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "sharedsha"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", HeadSHA: "sharedsha"})
 		if err != nil {
@@ -621,7 +621,7 @@ func TestOwnersCheckRules(t *testing.T) {
 	t.Run("PR event skips moved head without publishing", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[10] = &gh.PullRequest{
-			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a"},
+			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "newsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
@@ -639,14 +639,14 @@ func TestOwnersCheckRules(t *testing.T) {
 			fc := baseFixture()
 			fc.openBySHA["shared"] = []int{10, 12}
 			fc.prs[10] = &gh.PullRequest{
-				Number: 10, State: "open", User: gh.User{ID: 1, Login: "a"},
+				Number: 10, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 				Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"},
 				Commits: 1, ChangedFiles: 1,
 			}
 			fc.files[10] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
-			fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "shared"}}
+			fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "shared"}}
 			fc.prs[12] = &gh.PullRequest{
-				Number: 12, State: "closed", User: gh.User{ID: 2, Login: "b"},
+				Number: 12, State: "closed", User: gh.User{ID: 2, Login: "b", Type: "User"},
 				Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"},
 				Labels: []gh.Label{{Name: DefaultHoldLabel}}, Commits: 1, ChangedFiles: 1,
 			}
@@ -672,7 +672,7 @@ func TestOwnersCheckRules(t *testing.T) {
 		// closed PR with no open sibling returns SkippedNoPR without publishing
 		fcAlone := baseFixture()
 		fcAlone.prs[12] = &gh.PullRequest{
-			Number: 12, State: "closed", User: gh.User{ID: 2, Login: "b"},
+			Number: 12, State: "closed", User: gh.User{ID: 2, Login: "b", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "alone"},
 		}
 		res, err = Run(context.Background(), fcAlone, Options{Owner: "o", Repo: "r", PRNumber: 12, HeadSHA: "alone", ManagedBases: []string{"main"}})
@@ -686,18 +686,18 @@ func TestOwnersCheckRules(t *testing.T) {
 		fc.branchSHAs["release-1.1"] = "livebase111"
 		fc.openBySHA["sharedsha"] = []int{10, 11}
 		fc.prs[10] = &gh.PullRequest{
-			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a"},
+			Number: 10, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sharedsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.prs[11] = &gh.PullRequest{
-			Number: 11, State: "open", User: gh.User{ID: 1, Login: "a"},
+			Number: 11, State: "open", User: gh.User{ID: 1, Login: "a", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "release-1.1"}, Head: gh.PullRequestRef{SHA: "sharedsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[10] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
 		fc.files[11] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
-		fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "sharedsha"}}
+		fc.reviews[10] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "sharedsha"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 10, HeadSHA: "sharedsha"})
 		if err != nil {
@@ -718,7 +718,7 @@ func TestOwnersCheckRules(t *testing.T) {
 		// duplicate unapproved PR on the same managed base does not veto approved PR #10
 		fc.openBySHA["sharedsha"] = []int{10, 12}
 		fc.prs[12] = &gh.PullRequest{
-			Number: 12, State: "open", User: gh.User{ID: 2, Login: "b"},
+			Number: 12, State: "open", User: gh.User{ID: 2, Login: "b", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sharedsha"},
 			Commits: 1, ChangedFiles: 1,
 		}
@@ -770,12 +770,12 @@ func TestOwnersCheckRules(t *testing.T) {
 		mkBase := func() *fakeClient {
 			fc := baseFixture()
 			fc.prs[1] = &gh.PullRequest{
-				Number: 1, State: "open", User: gh.User{ID: 10},
+				Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"},
 				Base: gh.PullRequestRef{Ref: "main", SHA: "b1"}, Head: gh.PullRequestRef{SHA: "h1"},
 				Commits: 1, ChangedFiles: 1,
 			}
 			fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-			fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1"}}
+			fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "h1"}}
 			return fc
 		}
 		cases := []struct {
@@ -846,7 +846,7 @@ func TestOwnersCheckRules(t *testing.T) {
 		pubErr := errors.New("check run api down")
 		fc.failCompleted = pubErr
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
 			Commits: 1, ChangedFiles: 2,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
@@ -866,9 +866,9 @@ func TestOwnersCheckRules(t *testing.T) {
 		fc.openBySHA["badsha"] = []int{1}
 		fc.openBySHA["goodsha"] = []int{2}
 		fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "badsha"}, ChangedFiles: 2, Commits: 1}
-		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "goodsha"}, ChangedFiles: 1, Commits: 1}
+		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "goodsha"}, ChangedFiles: 1, Commits: 1}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "goodsha"}}
+		fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "goodsha"}}
 
 		dry, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", HeadSHA: "goodsha", DryRun: true})
 		if err != nil {
@@ -936,9 +936,9 @@ func TestOwnersCheckRules(t *testing.T) {
 			fc := baseFixture()
 			fc.openPRs = []gh.OpenPullRequestSummary{{Number: 2, HeadRefOID: "goodsha", BaseRefName: "main"}}
 			fc.openBySHA["goodsha"] = []int{2}
-			fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "goodsha"}, ChangedFiles: 1, Commits: 1}
+			fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "goodsha"}, ChangedFiles: 1, Commits: 1}
 			fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-			fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "goodsha"}}
+			fc.reviews[2] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "goodsha"}}
 			fc.checkRuns = map[string][]gh.CheckRun{"goodsha": runs}
 			return fc
 		}
@@ -1074,12 +1074,12 @@ func TestMergeGroupVerification(t *testing.T) {
 	t.Run("maps commits via mergeQueue entries and passes when all PRs approved", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[7] = &gh.PullRequest{
-			Number: 7, State: "open", User: gh.User{ID: 10, Login: "author"},
+			Number: 7, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead7"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[7] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[7] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "prhead7"}}
+		fc.reviews[7] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "prhead7"}}
 		fc.cmp = &gh.Comparison{
 			Status:       "ahead",
 			TotalCommits: 1,
@@ -1115,22 +1115,22 @@ func TestMergeGroupVerification(t *testing.T) {
 			"pkg/net/OWNERS": []byte("approvers:\n  - newnetowner\n"),
 		}
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10},
+			Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr1"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/OWNERS"}}
 		fc.owners["pr1"] = map[string][]byte{"pkg/net/OWNERS": []byte("approvers:\n  - newnetowner\n")}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 30, Login: "rootowner"}, State: "APPROVED", CommitID: "pr1"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 30, Login: "rootowner", Type: "User"}, State: "APPROVED", CommitID: "pr1"}}
 
 		fc.prs[2] = &gh.PullRequest{
-			Number: 2, State: "open", User: gh.User{ID: 10},
+			Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr2"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
 		// old netowner was removed by PR #1 queued ahead
-		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "pr2"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "pr2"}}
 
 		fc.cmp = &gh.Comparison{
 			Status:       "ahead",
@@ -1325,12 +1325,12 @@ func TestMergeGroupVerification(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.prs[2] = &gh.PullRequest{
-			Number: 2, State: "open", User: gh.User{ID: 10},
+			Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr2"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "pr2"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "pr2"}}
 		fc.cmpByBase = map[string]*gh.Comparison{
 			"livebase111": {
 				Status: "ahead", TotalCommits: 2,
@@ -1507,12 +1507,12 @@ func TestSweepCachesOwnersTreeAndSkipsTransientFailClosed(t *testing.T) {
 		{Number: 1, HeadRefOID: "sha1", BaseRefName: "main"},
 		{Number: 2, HeadRefOID: "sha2", BaseRefName: "main"},
 	}
-	fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha1"}, ChangedFiles: 1, Commits: 1}
-	fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 11}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha2"}, ChangedFiles: 1, Commits: 1}
+	fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha1"}, ChangedFiles: 1, Commits: 1}
+	fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 11, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha2"}, ChangedFiles: 1, Commits: 1}
 	fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
 	fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/b.go"}}
-	fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "sha1"}}
-	fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "sha2"}}
+	fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "sha1"}}
+	fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "sha2"}}
 
 	res, err := RunSweep(context.Background(), fc, Options{Owner: "o", Repo: "r", OwnersAppID: 777}, 0)
 	if err != nil || len(res) != 2 {
@@ -1619,7 +1619,7 @@ func TestSweepCachesOwnersTreeAndSkipsTransientFailClosed(t *testing.T) {
 func TestFailClosedSummaryEscapesMarkdown(t *testing.T) {
 	fc := baseFixture()
 	fc.prs[1] = &gh.PullRequest{
-		Number: 1, State: "open", User: gh.User{ID: 10, Login: "author"},
+		Number: 1, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"},
 		Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head1"},
 		Commits: 1, ChangedFiles: 1,
 	}
@@ -1799,9 +1799,9 @@ func TestRunSweepMergeGroupBackfill(t *testing.T) {
 			"mgstuck": {mkCheckRun(11, "owners", "in_progress", "", now.Add(-15*time.Minute), 999)},
 		},
 		prs: map[int]*gh.PullRequest{
-			1: {Number: 1, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead1"}, Commits: 1, ChangedFiles: 1},
-			4: {Number: 4, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead4"}, Commits: 1, ChangedFiles: 1},
-			7: {Number: 7, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead7"}, Commits: 1, ChangedFiles: 1},
+			1: {Number: 1, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead1"}, Commits: 1, ChangedFiles: 1},
+			4: {Number: 4, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead4"}, Commits: 1, ChangedFiles: 1},
+			7: {Number: 7, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "prhead7"}, Commits: 1, ChangedFiles: 1},
 		},
 		files: map[int][]gh.PullRequestFile{
 			1: {{Filename: "a.go"}},
@@ -1809,9 +1809,9 @@ func TestRunSweepMergeGroupBackfill(t *testing.T) {
 			7: {{Filename: "g.go"}},
 		},
 		reviews: map[int][]gh.Review{
-			1: {{ID: 1, State: "APPROVED", CommitID: "prhead1", User: gh.User{ID: 20, Login: "alice"}, SubmittedAt: now.Add(-12 * time.Minute).Format(time.RFC3339)}},
-			4: {{ID: 2, State: "APPROVED", CommitID: "prhead4", User: gh.User{ID: 20, Login: "alice"}, SubmittedAt: now.Add(-22 * time.Minute).Format(time.RFC3339)}},
-			7: {{ID: 3, State: "APPROVED", CommitID: "prhead7", User: gh.User{ID: 20, Login: "alice"}, SubmittedAt: now.Add(-12 * time.Minute).Format(time.RFC3339)}},
+			1: {{ID: 1, State: "APPROVED", CommitID: "prhead1", User: gh.User{ID: 20, Login: "alice", Type: "User"}, SubmittedAt: now.Add(-12 * time.Minute).Format(time.RFC3339)}},
+			4: {{ID: 2, State: "APPROVED", CommitID: "prhead4", User: gh.User{ID: 20, Login: "alice", Type: "User"}, SubmittedAt: now.Add(-22 * time.Minute).Format(time.RFC3339)}},
+			7: {{ID: 3, State: "APPROVED", CommitID: "prhead7", User: gh.User{ID: 20, Login: "alice", Type: "User"}, SubmittedAt: now.Add(-12 * time.Minute).Format(time.RFC3339)}},
 		},
 		commitFiles: map[string][]gh.PullRequestFile{
 			"mgstale":  {{Filename: "a.go"}},
@@ -1919,9 +1919,9 @@ func TestRunSweepRateLimitGuard(t *testing.T) {
 				{Number: 3, HeadRefOID: "head3", BaseRefName: "main", UpdatedAt: now},
 			},
 			prs: map[int]*gh.PullRequest{
-				1: {Number: 1, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head1"}, Commits: 1, ChangedFiles: 1},
-				2: {Number: 2, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head2"}, Commits: 1, ChangedFiles: 1},
-				3: {Number: 3, State: "open", User: gh.User{ID: 10, Login: "author"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head3"}, Commits: 1, ChangedFiles: 1},
+				1: {Number: 1, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head1"}, Commits: 1, ChangedFiles: 1},
+				2: {Number: 2, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head2"}, Commits: 1, ChangedFiles: 1},
+				3: {Number: 3, State: "open", User: gh.User{ID: 10, Login: "author", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head3"}, Commits: 1, ChangedFiles: 1},
 			},
 			files: map[int][]gh.PullRequestFile{
 				1: {{Filename: "a.go"}},
@@ -1994,12 +1994,12 @@ func TestV015ReliabilityFixes(t *testing.T) {
 	t.Run("runMergeGroup retries when GraphQL mergeQueue entries lag behind git ref", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10},
+			Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr1"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "pr1"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "pr1"}}
 		fc.cmp = &gh.Comparison{
 			Status: "ahead", TotalCommits: 1,
 			Commits: []gh.Commit{{SHA: "mg1", Parents: []gh.CommitRef{{SHA: "livebase111"}}}},
@@ -2022,14 +2022,14 @@ func TestV015ReliabilityFixes(t *testing.T) {
 	t.Run("ChangedFiles mismatch retries via evaluatePRWithRetry", func(t *testing.T) {
 		fc := baseFixture()
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10},
+			Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr1"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.filesSeq = map[int][][]gh.PullRequestFile{
 			1: {nil, {{Filename: "pkg/net/dial.go"}}},
 		}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "pr1"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "pr1"}}
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || !res.Approved {
 			t.Fatalf("expected transient ChangedFiles mismatch to retry and succeed, res=%+v err=%v", res, err)
@@ -2040,21 +2040,21 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		fc := baseFixture()
 		fc.openBySHA["shared"] = []int{1, 2}
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 10},
+			Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.prSeq = map[int][]*gh.PullRequest{
 			2: {
-				{Number: 2, State: "open", User: gh.User{ID: 99}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
-				{Number: 2, State: "closed", User: gh.User{ID: 99}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
-				{Number: 2, State: "closed", User: gh.User{ID: 99}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
-				{Number: 2, State: "closed", User: gh.User{ID: 99}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
+				{Number: 2, State: "open", User: gh.User{ID: 99, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
+				{Number: 2, State: "closed", User: gh.User{ID: 99, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
+				{Number: 2, State: "closed", User: gh.User{ID: 99, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
+				{Number: 2, State: "closed", User: gh.User{ID: 99, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1},
 			},
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "shared"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "shared"}}
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", HeadSHA: "shared", ManagedBases: []string{"main"}, DryRun: true})
 		if err != nil || !res.Approved || len(res.Decisions) != 1 || res.Decisions[0].PRNumber != 1 {
 			t.Fatalf("expected closed sibling PR to be dropped cleanly, res=%+v err=%v", res, err)
@@ -2069,11 +2069,11 @@ func TestV015ReliabilityFixes(t *testing.T) {
 			{Number: 2, HeadRefOID: "shared", BaseRefName: "main", UpdatedAt: now.Add(-3 * time.Hour)}, // older sibling on same SHA
 			{Number: 3, HeadRefOID: "oldsha", BaseRefName: "main", UpdatedAt: now.Add(-3 * time.Hour)}, // old PR on another SHA
 		}
-		fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1}
-		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 11}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Labels: []gh.Label{{Name: DefaultHoldLabel}}, Commits: 1, ChangedFiles: 1}
+		fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Commits: 1, ChangedFiles: 1}
+		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 11, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared"}, Labels: []gh.Label{{Name: DefaultHoldLabel}}, Commits: 1, ChangedFiles: 1}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "shared"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "shared"}}
 
 		res, err := RunSweep(context.Background(), fc, Options{
 			Owner: "o", Repo: "r", ManagedBases: []string{"main"}, OwnersAppID: 777, DryRun: true,
@@ -2100,7 +2100,7 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		for i := range files10 {
 			files10[i] = gh.PullRequestFile{Filename: fmt.Sprintf("pkg/net/d%d/OWNERS", i)}
 		}
-		fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head10"}, Commits: 1, ChangedFiles: len(files10)}
+		fc.prs[1] = &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head10"}, Commits: 1, ChangedFiles: len(files10)}
 		fc.files[1] = files10
 		res10, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || res10.Approved || res10.ValidationFailed {
@@ -2115,7 +2115,7 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		for i := range files250 {
 			files250[i] = gh.PullRequestFile{Filename: fmt.Sprintf("pkg/net/x%d/OWNERS", i)}
 		}
-		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head250"}, Commits: 1, ChangedFiles: len(files250)}
+		fc.prs[2] = &gh.PullRequest{Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "head250"}, Commits: 1, ChangedFiles: len(files250)}
 		fc.files[2] = files250
 		fc.openPRs = []gh.OpenPullRequestSummary{
 			{Number: 2, HeadRefOID: "head250", BaseRefName: "main", UpdatedAt: time.Now()},
@@ -2136,7 +2136,7 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		for i := range deep5 {
 			deep5[i] = gh.PullRequestFile{Filename: fmt.Sprintf("pkg/net/d%d/%sOWNERS", i, strings.Repeat("a/", 18))}
 		}
-		fc.prs[3] = &gh.PullRequest{Number: 3, State: "open", User: gh.User{ID: 10}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "headdeep5"}, Commits: 1, ChangedFiles: len(deep5)}
+		fc.prs[3] = &gh.PullRequest{Number: 3, State: "open", User: gh.User{ID: 10, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "headdeep5"}, Commits: 1, ChangedFiles: len(deep5)}
 		fc.files[3] = deep5
 		resDeep, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 3, DryRun: true})
 		if err != nil || resDeep.Approved || resDeep.ValidationFailed {
@@ -2169,12 +2169,12 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		}
 		fcAdv.owners["livebase222"] = fcAdv.owners["livebase111"]
 		fcAdv.prs[2] = &gh.PullRequest{
-			Number: 2, State: "open", User: gh.User{ID: 10},
+			Number: 2, State: "open", User: gh.User{ID: 10, Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr2"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcAdv.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fcAdv.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "pr2"}}
+		fcAdv.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "pr2"}}
 		fcAdv.mqEntries = []gh.MergeQueueEntry{{HeadCommitOID: "mg2", PRNumber: 2, PRHeadRefOID: "pr2"}}
 		fcAdv.cmpByBase = map[string]*gh.Comparison{
 			"livebase111": {
@@ -2231,7 +2231,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 1, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 1, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:     true,
 				wantGetFileCalls: 2,
@@ -2243,8 +2243,8 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 20, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
-					{ID: 2, User: gh.User{ID: 30, Login: "storageowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:01:00Z"},
+					{ID: 20, User: gh.User{ID: 99, Login: "outsider", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 2, User: gh.User{ID: 30, Login: "storageowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:01:00Z"},
 				},
 				wantApproved:  true,
 				wantSelfPaths: 1,
@@ -2255,7 +2255,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 40, Login: "SoloOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "plugins/isolated/main.go"}},
 				reviews: []gh.Review{
-					{ID: 3, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 3, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  true,
 				wantSelfPaths: 1,
@@ -2266,7 +2266,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: ".github/workflows/ci.yaml"}},
 				reviews: []gh.Review{
-					{ID: 4, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 4, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 0,
@@ -2277,7 +2277,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: ".github/CODEOWNERS"}},
 				reviews: []gh.Review{
-					{ID: 79, User: gh.User{ID: 2, Login: "rootrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 79, User: gh.User{ID: 2, Login: "rootrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 0,
@@ -2288,7 +2288,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: ".github/workflows/ci.yaml"}},
 				reviews: []gh.Review{
-					{ID: 5, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 5, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`.github/workflows/ci.yaml`",
@@ -2298,7 +2298,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 6, User: gh.User{ID: 1, Login: "rootowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 6, User: gh.User{ID: 1, Login: "rootowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  true,
 				wantSelfPaths: 0,
@@ -2318,7 +2318,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 7, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 7, User: gh.User{ID: 99, Login: "outsider", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 1,
@@ -2330,8 +2330,8 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 8, User: gh.User{ID: 98, Login: "oldroot"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
-					{ID: 9, User: gh.User{ID: 97, Login: "oldrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 8, User: gh.User{ID: 98, Login: "oldroot", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 9, User: gh.User{ID: 97, Login: "oldrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 1,
@@ -2368,9 +2368,9 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 72, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
-					{ID: 73, User: gh.User{ID: 31, Login: "storagerev"}, State: "CHANGES_REQUESTED", CommitID: "h1", SubmittedAt: "2026-12-09T01:05:00Z"},
-					{ID: 74, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "oldsha", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 72, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 73, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "CHANGES_REQUESTED", CommitID: "h1", SubmittedAt: "2026-12-09T01:05:00Z"},
+					{ID: 74, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "oldsha", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 1,
@@ -2382,7 +2382,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "OWNERS_ALIASES"}, {Filename: "pkg/net/OWNERS/foo.go"}},
 				reviews: []gh.Review{
-					{ID: 75, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 75, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
@@ -2392,7 +2392,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 21, Login: "NetRev", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 10, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 10, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2402,7 +2402,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 98, Login: "OldRoot", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 11, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 11, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2412,7 +2412,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "Bot"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 12, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 12, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2422,7 +2422,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "Mannequin"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 76, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 76, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2432,7 +2432,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "Organization"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 77, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 77, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2442,7 +2442,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 78, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 78, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "`pkg/net/dial.go`",
@@ -2452,7 +2452,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}, {Filename: "pkg/storage/disk.go"}},
 				reviews: []gh.Review{
-					{ID: 13, User: gh.User{ID: 30, Login: "storageowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 13, User: gh.User{ID: 30, Login: "storageowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  true,
 				wantSelfPaths: 1,
@@ -2463,7 +2463,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}, {Filename: "pkg/storage/disk.go"}},
 				reviews: []gh.Review{
-					{ID: 14, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 14, User: gh.User{ID: 99, Login: "outsider", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:     false,
 				wantGetFileCalls: 3, // OWNERS, pkg/net/OWNERS, pkg/storage/OWNERS only (not plugins/isolated/OWNERS)
@@ -2476,7 +2476,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "OWNERS"}},
 				reviews: []gh.Review{
-					{ID: 15, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 15, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
@@ -2486,7 +2486,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: ".github/OWNERS"}},
 				reviews: []gh.Review{
-					{ID: 16, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 16, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
@@ -2496,7 +2496,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/OWNERS"}, {Filename: "pkg/net/dial.go"}},
 				reviews: []gh.Review{
-					{ID: 17, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 17, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 1,
@@ -2507,7 +2507,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
 				files:  []gh.PullRequestFile{{Filename: "pkg/net/README.md", PreviousFilename: "pkg/net/OWNERS"}},
 				reviews: []gh.Review{
-					{ID: 18, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 18, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved:  false,
 				wantSelfPaths: 1,
@@ -2518,7 +2518,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
 				files:  nil,
 				reviews: []gh.Review{
-					{ID: 19, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 19, User: gh.User{ID: 20, Login: "netowner", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
 				},
 				wantApproved: false,
 				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
@@ -2576,12 +2576,12 @@ func TestAuthorSelfApproval(t *testing.T) {
 			"pkg/storage/OWNERS": []byte("approvers:\n  - StorageOwner\n"),
 		}
 		fc.prs[1] = &gh.PullRequest{
-			Number: 1, State: "open", User: gh.User{ID: 30, Login: "StorageOwner"},
+			Number: 1, State: "open", User: gh.User{ID: 30, Login: "StorageOwner", Type: "User"},
 			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr1head"},
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/storage/OWNERS"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 1, Login: "rootowner"}, State: "APPROVED", CommitID: "pr1head"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 1, Login: "rootowner", Type: "User"}, State: "APPROVED", CommitID: "pr1head"}}
 
 		// Queued PR #2 relies on NetOwner self-approval + storagerev's review.
 		fc.prs[2] = &gh.PullRequest{
@@ -2590,7 +2590,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "pr2head"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "pr2head"}}
 
 		fc.mqEntries = []gh.MergeQueueEntry{
 			{HeadCommitOID: "mg1", PRNumber: 1, PRHeadRefOID: "pr1head"},
@@ -2642,7 +2642,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1"}}
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, LocalOwnersDir: dir, DryRun: true})
 		if err != nil || !res.Approved {
@@ -2663,7 +2663,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcTrunc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fcTrunc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcTrunc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		res, err := Run(context.Background(), fcTrunc, Options{Owner: "o", Repo: "r", PRNumber: 1})
 		if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview || !strings.Contains(res.Summary, "git tree was truncated") {
 			t.Fatalf("expected truncated tree + sibling review to stay pending with truncation note, res=%+v err=%v", res, err)
@@ -2672,7 +2672,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			t.Fatalf("expected queued resting check on truncated tree, got %+v", last)
 		}
 		// Ancestor reviewer still passes on truncated tree.
-		fcTrunc.reviews[1] = []gh.Review{{ID: 2, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcTrunc.reviews[1] = []gh.Review{{ID: 2, User: gh.User{ID: 21, Login: "netrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		res, err = Run(context.Background(), fcTrunc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || !res.Approved {
 			t.Fatalf("expected ancestor reviewer to pass on truncated tree, res=%+v err=%v", res, err)
@@ -2689,18 +2689,18 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcBroken.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fcBroken.reviews[1] = []gh.Review{{ID: 3, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcBroken.reviews[1] = []gh.Review{{ID: 3, User: gh.User{ID: 99, Login: "outsider", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview {
 			t.Fatalf("expected broken sibling OWNERS + outsider review to stay unapproved without error, res=%+v err=%v", res, err)
 		}
 		// Symlink sibling reviewer must not be accepted, while healthy sibling reviewer still passes.
-		fcBroken.reviews[1] = []gh.Review{{ID: 4, User: gh.User{ID: 95, Login: "symrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcBroken.reviews[1] = []gh.Review{{ID: 4, User: gh.User{ID: 95, Login: "symrev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || res.Approved {
 			t.Fatalf("expected symlink sibling reviewer to be ignored, res=%+v err=%v", res, err)
 		}
-		fcBroken.reviews[1] = []gh.Review{{ID: 5, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcBroken.reviews[1] = []gh.Review{{ID: 5, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || !res.Approved {
 			t.Fatalf("expected healthy sibling reviewer to pass despite unrelated broken OWNERS, res=%+v err=%v", res, err)
@@ -2715,7 +2715,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fcErr.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fcErr.reviews[1] = []gh.Review{{ID: 6, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcErr.reviews[1] = []gh.Review{{ID: 6, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		if _, err := Run(context.Background(), fcErr, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true}); err == nil || !gh.IsTransientError(err) {
 			t.Fatalf("expected transient error from HasAnyMember to propagate, got %v", err)
 		}
@@ -2729,7 +2729,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1,
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		fc.baseRefChanged[1] = time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC)
 
 		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
@@ -2745,7 +2745,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			Commits: 1, ChangedFiles: 1, Labels: []gh.Label{{Name: DefaultHoldLabel}},
 		}
 		fcHeld.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fcHeld.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fcHeld.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
 		resHeld, err := Run(context.Background(), fcHeld, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
 		if err != nil || resHeld.Approved || !resHeld.Decisions[0].Held || resHeld.Decisions[0].NeedsPeerReview {
 			t.Fatalf("expected held PR to skip peer check and leave NeedsPeerReview=false, res=%+v err=%v", resHeld, err)
@@ -2755,7 +2755,7 @@ func TestAuthorSelfApproval(t *testing.T) {
 			t.Errorf("expected 2 ancestor GetFileRaw calls on held PR, got %d", fcHeld.getFileCalls)
 		}
 
-		// Author ID, Login, and Type drift all trigger snapshotDriftError.
+		// Author ID, Login, and Type drift all trigger snapshotDriftError with before/after details.
 		before := &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"}, ChangedFiles: 1, Commits: 1}
 		for name, mutated := range map[string]gh.User{
 			"id":    {ID: 99, Login: "NetOwner", Type: "User"},
@@ -2765,9 +2765,79 @@ func TestAuthorSelfApproval(t *testing.T) {
 			after := *before
 			after.User = mutated
 			var driftErr *snapshotDriftError
-			if err := verifyPRSnapshot(before, &after, DefaultHoldLabel); !errors.As(err, &driftErr) {
+			err := verifyPRSnapshot(before, &after, DefaultHoldLabel)
+			if !errors.As(err, &driftErr) {
 				t.Fatalf("expected snapshotDriftError on author %s drift, got %v", name, err)
 			}
+			for _, want := range []string{before.User.Login, fmt.Sprintf("id=%d", before.User.ID), fmt.Sprintf("type=%q", before.User.Type), mutated.Login, fmt.Sprintf("id=%d", mutated.ID), fmt.Sprintf("type=%q", mutated.Type)} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("author %s drift error %q missing %q", name, err.Error(), want)
+				}
+			}
+		}
+	})
+
+	t.Run("non-User reviewer types cannot satisfy direct approval or peer review", func(t *testing.T) {
+		for _, typ := range []string{"Mannequin", "Organization", ""} {
+			// Direct approval by non-User account matching root approver login must be rejected.
+			fcDirect := newFixture()
+			fcDirect.prs[1] = &gh.PullRequest{
+				Number: 1, State: "open", User: gh.User{ID: 99, Login: "outsider", Type: "User"},
+				Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+				Commits: 1, ChangedFiles: 1,
+			}
+			fcDirect.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+			fcDirect.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 1, Login: "rootowner", Type: typ}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+			res, err := Run(context.Background(), fcDirect, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+			if err != nil || res.Approved || len(res.Decisions[0].ValidApprovals) != 0 {
+				t.Fatalf("expected direct approval from Type=%q to be rejected, res=%+v err=%v", typ, res, err)
+			}
+			if !strings.Contains(res.Summary, "non-user reviews") {
+				t.Errorf("expected summary to explain non-user skip for Type=%q, got:\n%s", typ, res.Summary)
+			}
+
+			// Second-person peer review by non-User account must be rejected.
+			fcPeer := newFixture()
+			fcPeer.prs[1] = &gh.PullRequest{
+				Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+				Commits: 1, ChangedFiles: 1,
+			}
+			fcPeer.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+			fcPeer.reviews[1] = []gh.Review{{ID: 2, User: gh.User{ID: 21, Login: "netrev", Type: typ}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+			res, err = Run(context.Background(), fcPeer, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+			if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview {
+				t.Fatalf("expected peer review from Type=%q to be rejected, res=%+v err=%v", typ, res, err)
+			}
+		}
+	})
+
+	t.Run("non-sweep Run caches immutable SHA reads across shared-SHA PRs", func(t *testing.T) {
+		fc := newFixture()
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.prs[2] = &gh.PullRequest{
+			Number: 2, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "shared1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "shared1"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "shared1"}}
+		fc.openBySHA = map[string][]int{"shared1": {1, 2}}
+		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || !res.Approved || len(res.Decisions) != 2 {
+			t.Fatalf("expected shared-SHA Run to evaluate both PRs cleanly, res=%+v err=%v", res, err)
+		}
+		if fc.listTreeCalls != 1 {
+			t.Errorf("expected 1 cached ListTree call across shared-SHA PRs, got %d", fc.listTreeCalls)
+		}
+		if fc.getFileCalls != 3 {
+			t.Errorf("expected 3 cached GetFileRaw calls across shared-SHA PRs, got %d", fc.getFileCalls)
 		}
 	})
 
@@ -2786,8 +2856,8 @@ func TestAuthorSelfApproval(t *testing.T) {
 		}
 		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
 		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
-		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1"}}
-		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h2"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h2"}}
 		fc.openPRs = []gh.OpenPullRequestSummary{
 			{Number: 1, HeadRefOID: "h1", BaseRefName: "main"},
 			{Number: 2, HeadRefOID: "h2", BaseRefName: "main"},

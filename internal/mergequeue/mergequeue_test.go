@@ -655,10 +655,10 @@ func TestMergeQueueSync(t *testing.T) {
 		fc := &fakeClient{
 			matchingRefs: []gh.GitRef{relRef, excludedRef},
 			prs: map[int]*gh.PullRequest{
-				1: {Number: 1, NodeID: "PR_1", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha1"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
-				2: {Number: 2, NodeID: "PR_2", State: "open", Base: gh.PullRequestRef{Ref: "release-1.1"}, Head: gh.PullRequestRef{SHA: "sha2"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1, Labels: []gh.Label{{Name: "DO NOT MERGE"}}},
-				3: {Number: 3, NodeID: "PR_3", State: "open", Base: gh.PullRequestRef{Ref: "release-1.0"}, Head: gh.PullRequestRef{SHA: "sha3"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
-				4: {Number: 4, NodeID: "PR_4", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha4"}, User: gh.User{ID: 10}, Commits: 1, ChangedFiles: 1},
+				1: {Number: 1, NodeID: "PR_1", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha1"}, User: gh.User{ID: 10, Type: "User"}, Commits: 1, ChangedFiles: 1},
+				2: {Number: 2, NodeID: "PR_2", State: "open", Base: gh.PullRequestRef{Ref: "release-1.1"}, Head: gh.PullRequestRef{SHA: "sha2"}, User: gh.User{ID: 10, Type: "User"}, Commits: 1, ChangedFiles: 1, Labels: []gh.Label{{Name: "DO NOT MERGE"}}},
+				3: {Number: 3, NodeID: "PR_3", State: "open", Base: gh.PullRequestRef{Ref: "release-1.0"}, Head: gh.PullRequestRef{SHA: "sha3"}, User: gh.User{ID: 10, Type: "User"}, Commits: 1, ChangedFiles: 1},
+				4: {Number: 4, NodeID: "PR_4", State: "open", Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha4"}, User: gh.User{ID: 10, Type: "User"}, Commits: 1, ChangedFiles: 1},
 			},
 			files: map[int][]gh.PullRequestFile{
 				1: {{Filename: "a.go"}},
@@ -731,7 +731,7 @@ func TestMergeQueueSync(t *testing.T) {
 		// SweepQueued with AutoMerge also disables auto-merge on armed unqueued PRs
 		fcAM := &fakeClient{
 			prs: map[int]*gh.PullRequest{
-				10: {Number: 10, NodeID: "PR_10", State: "open", AutoMerge: &gh.AutoMerge{MergeMethod: "SQUASH"}, User: gh.User{ID: 1}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha10"}, Labels: []gh.Label{{Name: "DO NOT MERGE"}}, ChangedFiles: 1, Commits: 1},
+				10: {Number: 10, NodeID: "PR_10", State: "open", AutoMerge: &gh.AutoMerge{MergeMethod: "SQUASH"}, User: gh.User{ID: 1, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha10"}, Labels: []gh.Label{{Name: "DO NOT MERGE"}}, ChangedFiles: 1, Commits: 1},
 			},
 			openPRs: []gh.OpenPullRequestSummary{
 				{Number: 10, HeadRefOID: "sha10", BaseRefName: "main", AutoMergeEnabled: true},
@@ -749,7 +749,7 @@ func TestMergeQueueSync(t *testing.T) {
 		// transient evalErr on checkFailing must not dequeue queued PR
 		fcTrans := &fakeClient{
 			prs: map[int]*gh.PullRequest{
-				11: {Number: 11, NodeID: "PR_11", State: "open", User: gh.User{ID: 1}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha11"}, ChangedFiles: 1, Commits: 1},
+				11: {Number: 11, NodeID: "PR_11", State: "open", User: gh.User{ID: 1, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha11"}, ChangedFiles: 1, Commits: 1},
 			},
 			files:      map[int][]gh.PullRequestFile{11: {{Filename: "a.go"}}},
 			reviewsErr: map[int]error{11: &gh.APIError{StatusCode: 503, Message: "service unavailable"}},
@@ -770,7 +770,7 @@ func TestMergeQueueSync(t *testing.T) {
 		// authoritative resting queued check still dequeues even on transient evalErr
 		fcQueuedTrans := &fakeClient{
 			prs: map[int]*gh.PullRequest{
-				11: {Number: 11, NodeID: "PR_11", State: "open", User: gh.User{ID: 1}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha11"}, ChangedFiles: 1, Commits: 1},
+				11: {Number: 11, NodeID: "PR_11", State: "open", User: gh.User{ID: 1, Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "sha11"}, ChangedFiles: 1, Commits: 1},
 			},
 			files:      map[int][]gh.PullRequestFile{11: {{Filename: "a.go"}}},
 			reviewsErr: map[int]error{11: &gh.APIError{StatusCode: 503, Message: "service unavailable"}},
@@ -860,7 +860,7 @@ func TestMergeQueueSync(t *testing.T) {
 				},
 			},
 			files:   map[int][]gh.PullRequestFile{5: {{Filename: "pkg/net/dial.go"}}},
-			reviews: map[int][]gh.Review{5: {{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "sha5"}}},
+			reviews: map[int][]gh.Review{5: {{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "sha5"}}},
 			checks:  map[string][]gh.CheckRun{"sha5": {{ID: 1, Name: "owners", Status: "completed", Conclusion: "success", App: ownersApp}}},
 		}
 		acts, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 5, OwnersAppID: ownersApp.ID})
@@ -928,8 +928,8 @@ func TestMergeQueueSync(t *testing.T) {
 				11: {{Filename: "pkg/net/dial.go"}},
 			},
 			reviews: map[int][]gh.Review{
-				10: {{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "sha10"}},
-				11: {{ID: 2, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "sha11"}},
+				10: {{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "sha10"}},
+				11: {{ID: 2, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "sha11"}},
 			},
 			checks: map[string][]gh.CheckRun{
 				"sha10": {{ID: 1, Name: "owners", Status: "completed", Conclusion: "success", App: ownersApp}},

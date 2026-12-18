@@ -507,8 +507,10 @@ func normalizeHandles(field string, raw []string) ([]string, error) {
 type Tree struct {
 	// byDir maps cleaned posix directory ("." for root) to parsed OWNERS config.
 	byDir map[string]Config
-	// baseSHA, truncated, and unloadedOwners record metadata from LoadFromSHA so
-	// HasAnyMember can lazily inspect sibling OWNERS files without re-listing the tree.
+	// owner, repo, baseSHA, truncated, and unloadedOwners record metadata from LoadFromSHA so
+	// LookupAnyMember can lazily inspect sibling OWNERS files without re-listing the tree.
+	owner          string
+	repo           string
 	baseSHA        string
 	truncated      bool
 	unloadedOwners []string
@@ -709,18 +711,33 @@ func (t *Tree) IsAnyMember(login string) bool {
 	return false
 }
 
-// HasAnyMember reports whether any login in logins appears as an approver or reviewer
+// FileReader reads a file at an immutable commit SHA.
+type FileReader interface {
+	GetFileRaw(ctx context.Context, owner, repo, ref, filePath string) ([]byte, error)
+}
+
+// MemberLookupResult reports the outcome of LookupAnyMember.
+type MemberLookupResult struct {
+	Matched   bool // true when at least one login matched an active OWNERS file
+	Truncated bool // true when the git tree listing was truncated so unloaded siblings could not be scanned
+	Capped    bool // true when unloaded sibling scanning stopped at Limit without a match
+	Limit     int  // cap applied when Capped is true
+}
+
+// LookupAnyMember checks whether any login in logins appears as an approver or reviewer
 // in any active OWNERS file at the commit this tree was loaded from.
-// Already-loaded OWNERS files are checked first. Remaining active 100644 OWNERS files
-// within maxOwnersFileBytes from the initial tree listing are fetched lazily (shallowest
-// first, capped at MaxPeerOwnersFiles) without re-listing the git tree, stopping on the
-// first match. On truncated git trees or past MaxPeerOwnersFiles, lookup fails closed to
-// already-checked files and returns a non-empty incompleteReason. Unrelated sibling OWNERS
-// files with invalid syntax are skipped so they grant no membership without breaking
-// directory isolation; API/transport errors and nil readers for unloaded siblings fail closed.
-func (t *Tree) HasAnyMember(ctx context.Context, r RepoReader, owner, repo string, logins []string) (bool, string, error) {
+// Already-loaded OWNERS files are checked in memory first. If none match, remaining
+// active 100644 OWNERS files within maxOwnersFileBytes from the initial tree listing are
+// fetched remotely from the recorded (owner, repo, baseSHA) via r (shallowest first,
+// capped at MaxPeerOwnersFiles) without re-listing the git tree, stopping on the first
+// match. On truncated git trees or past MaxPeerOwnersFiles, lookup fails closed to
+// already-checked files and sets Truncated or Capped on the returned result. Unrelated
+// sibling OWNERS files with invalid syntax are skipped so they grant no membership
+// without breaking directory isolation; API/transport errors and nil readers for unloaded
+// siblings fail closed.
+func (t *Tree) LookupAnyMember(ctx context.Context, r FileReader, logins []string) (MemberLookupResult, error) {
 	if len(logins) == 0 {
-		return false, "", nil
+		return MemberLookupResult{}, nil
 	}
 	needles := make([]string, 0, len(logins))
 	seen := make(map[string]struct{}, len(logins))
@@ -734,21 +751,24 @@ func (t *Tree) HasAnyMember(ctx context.Context, r RepoReader, owner, repo strin
 		}
 		seen[lower] = struct{}{}
 		if t.IsAnyMember(lower) {
-			return true, "", nil
+			return MemberLookupResult{Matched: true}, nil
 		}
 		needles = append(needles, lower)
 	}
 	if len(needles) == 0 {
-		return false, "", nil
+		return MemberLookupResult{}, nil
 	}
 	if t.truncated {
-		return false, "git tree was truncated; only root and ancestor OWNERS files were checked", nil
+		return MemberLookupResult{Truncated: true}, nil
 	}
 	if t.baseSHA == "" || len(t.unloadedOwners) == 0 {
-		return false, "", nil
+		return MemberLookupResult{}, nil
+	}
+	if t.owner == "" || t.repo == "" {
+		return MemberLookupResult{}, fmt.Errorf("tree repository metadata is required to check unloaded OWNERS files at %s", t.baseSHA)
 	}
 	if r == nil {
-		return false, "", fmt.Errorf("repo reader is required to check unloaded OWNERS files at %s", t.baseSHA)
+		return MemberLookupResult{}, fmt.Errorf("file reader is required to check unloaded OWNERS files at %s", t.baseSHA)
 	}
 
 	limit := len(t.unloadedOwners)
@@ -758,9 +778,9 @@ func (t *Tree) HasAnyMember(ctx context.Context, r RepoReader, owner, repo strin
 		capped = true
 	}
 	for _, p := range t.unloadedOwners[:limit] {
-		data, err := r.GetFileRaw(ctx, owner, repo, t.baseSHA, p)
+		data, err := r.GetFileRaw(ctx, t.owner, t.repo, t.baseSHA, p)
 		if err != nil {
-			return false, "", fmt.Errorf("failed to read %q at %s: %w", p, t.baseSHA, err)
+			return MemberLookupResult{}, fmt.Errorf("failed to read %q at %s: %w", p, t.baseSHA, err)
 		}
 		cfg, err := Parse(data)
 		if err != nil {
@@ -769,14 +789,14 @@ func (t *Tree) HasAnyMember(ctx context.Context, r RepoReader, owner, repo strin
 		}
 		for _, lower := range needles {
 			if slices.Contains(cfg.Approvers, lower) || slices.Contains(cfg.Reviewers, lower) {
-				return true, "", nil
+				return MemberLookupResult{Matched: true}, nil
 			}
 		}
 	}
 	if capped {
-		return false, fmt.Sprintf("sibling OWNERS scan reached the %d-file cap; only root, ancestor, and the first %d sibling OWNERS files were checked", MaxPeerOwnersFiles, MaxPeerOwnersFiles), nil
+		return MemberLookupResult{Capped: true, Limit: MaxPeerOwnersFiles}, nil
 	}
-	return false, "", nil
+	return MemberLookupResult{}, nil
 }
 
 // AncestorOwnersPaths returns all candidate OWNERS file paths along ancestor directories of paths
@@ -961,6 +981,8 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 	if err != nil {
 		return nil, fmt.Errorf("failed to load OWNERS tree at %s: %w", sha, err)
 	}
+	tree.owner = owner
+	tree.repo = repo
 	tree.baseSHA = sha
 	tree.truncated = truncated
 	tree.unloadedOwners = unloadedOwners

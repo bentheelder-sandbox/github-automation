@@ -17,7 +17,8 @@ Creating a repository from `repo-template` copies `.github/workflows/*` and `OWN
      ```
      This configures required squash merge support (and clean squash-only + branch auto-delete defaults for newly templated repositories), private vulnerability reporting, the scoped `allow-automation-pull-request-target` Actions policy, and baseline `protect-main` / `require-owners` / `protect-tags` rulesets (skipping repositories in `custom_rulesets_repos`), then validates `OWNERS` and caller workflows for the org.
 2. **Add `OWNERS` and caller workflows on `main` (and any active `release-*` branches).**
-   - Add a valid root `OWNERS` file listing at least one `approver` (see [docs/owners.md](owners.md)).
+   - Add a valid root `OWNERS` file listing at least two active `approvers` (see [docs/owners.md](owners.md)).
+   - Grant non-root Reviewers and Approvers `Read` repository access (or organization membership) rather than `Write`; `Write` collaborators can push commits onto another approver's open pull request branch (see [docs/architecture.md](architecture.md#8-single-maintainer-edits-on-another-authors-pr)).
    - Copy `automation-nudge.yaml`, `automation-sweep-nudge.yaml`, `owners-review-trigger.yaml`, and `retest.yaml` (plus `label.yaml` for `/label` and `/remove-label` commands and `pr-gate.yaml` if the repository wants the `ready-for-pr` issue gate) from `examples/caller-workflows/`.
    - Update the bot actor names (`substrate-owners-bot[bot]` / `substrate-merge-bot[bot]`, or `substrate-plugins-owners-bot[bot]` / `substrate-plugins-merge-bot[bot]` in `agent-substrate-plugins`) and `ci_workflows` to match the repository.
    - If the repository enables `sha_pinning_required: true`, pin reusable workflow `uses:` (and `with.automation_ref`) to the release commit SHA (`@<40-char-sha> # vX.Y.Z`) instead of `@v1`.
