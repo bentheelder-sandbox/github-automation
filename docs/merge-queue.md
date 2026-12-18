@@ -6,18 +6,18 @@
 
 - `owners_app_id` (`--owners-app-id`) is required and must be positive. Only the latest Check Run matching `check_name` (default `owners`) from that numeric GitHub App ID is trusted.
 - Only open pull requests whose base branch matches `branches` (comma-separated `path.Match` patterns with optional `!` exclusions, defaulting to `main`) are reconciled.
-- Before taking action, `merge-queue` also runs live `OWNERS` evaluation (`ownerscheck.EvaluatePR`) against the pull request.
+- Before taking action (enqueuing, dequeuing, or disabling armed auto-merge), `merge-queue` also runs live `OWNERS` evaluation (`ownerscheck.EvaluatePR`) against the pull request. When a pull request is not queued, does not have armed `auto_merge`, and `owners` is not `completed`/`success`, `merge-queue` returns `noop` without running `EvaluatePR`.
 - If `dequeue` (`--dequeue`) is true, the pull request is a draft, or the pull request has `hold_label` (default `DO NOT MERGE`), it is dequeued (and auto-merge is disabled when `auto_merge` is true).
-- When `owners` is actively evaluating (`ownerscheck.IsEvaluatingCheckRun`):
+- When `owners` is actively evaluating (`ownerscheck.IsEvaluatingCheckRun`) on a queued or auto-merge-armed pull request:
   - If live `OWNERS` evaluation reports an error, `merge-queue` records the error and skips without enqueuing or dequeuing.
-  - If live evaluation reports held or unapproved, `merge-queue` dequeues immediately.
+  - If live evaluation reports held or unapproved, `merge-queue` dequeues (or disables auto-merge) immediately.
   - If live evaluation passes, `merge-queue` returns `noop` and waits for `completed`/`success`.
-- When `owners` is resting `queued` (unapproved or held):
-  - If live evaluation fails, is held, or is unapproved, `merge-queue` dequeues.
+- When `owners` is resting `queued` (unapproved or held) on a queued or auto-merge-armed pull request:
+  - If live evaluation fails, is held, or is unapproved, `merge-queue` dequeues (or disables auto-merge).
   - If the pull request passes live evaluation (for example when a sibling sharing the head SHA keeps `owners` queued), `merge-queue` returns `noop` without enqueuing or dequeuing.
-- When `owners` is missing or failed closed (`completed`/`failure` or another non-`success` state):
+- When `owners` is missing or failed closed (`completed`/`failure` or another non-`success` state) on a queued or auto-merge-armed pull request:
   - If live evaluation hits a transient API or transport error, `merge-queue` records the error and skips without dequeuing.
-  - Otherwise, if live evaluation fails, is held, or is unapproved, `merge-queue` dequeues; if it passes, `merge-queue` returns `noop`.
+  - Otherwise, if live evaluation fails, is held, or is unapproved, `merge-queue` dequeues (or disables auto-merge); if it passes, `merge-queue` returns `noop`.
 - When `owners` is `completed`/`success`:
   - If live evaluation fails, `merge-queue` records an error and skips.
   - If live evaluation reports held or unapproved, `merge-queue` dequeues.

@@ -781,6 +781,7 @@ type TreeEntry struct {
 	Type string `json:"type"`
 	Mode string `json:"mode"`
 	SHA  string `json:"sha"`
+	Size int64  `json:"size,omitempty"`
 }
 
 // Comparison represents a GitHub commit comparison

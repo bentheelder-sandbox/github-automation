@@ -25,8 +25,8 @@ For full reference details, see [docs/using.md](using.md), [docs/owners.md](owne
 - **Single-step review:** Submitting a GitHub **Approve** review is equivalent to both `/lgtm` and `/approve` in Prow for every changed file you are an eligible `approver` for.
 - **No cross-approver veto:** Submitting **Request changes** withdraws only your own earlier approval. Another eligible approver can still approve the PR, matching Prow's `/lgtm cancel` behavior instead of GitHub's native review veto. Use `DO NOT MERGE` when you want to block merge.
 - **Comment reviews are ignored:** Regular review comments do not grant or withdraw approval.
-- **No self-approval:** Authors cannot approve their own PR (same as Prow `/lgtm`; note that unlike Prow, root/directory approvers are not implicitly `/approve`d on their own PRs either, so every PR needs an **Approve** review from another eligible approver).
-- **Approvals reset on push or retarget:** Pushing a new commit or changing the base branch invalidates earlier approvals.
+- **Implicit author self-approval (with second-person review):** Human (`User`) authors listed in `approvers` for a changed path outside `OWNERS` and `.github/` implicitly satisfy ownership for that file (similar to Prow `/approve`), but cannot merge alone: the pull request still requires a GitHub **Approve** review from another user listed in `approvers` or `reviewers` in any `OWNERS` file on the target branch. Changes to `OWNERS` and `.github/` paths cannot be self-approved and still require another eligible `approver`.
+- **Approvals reset on push or retarget:** Pushing a new commit or changing the base branch invalidates earlier approving reviews.
 - **Checking what is missing:** While unapproved or held, the `owners` check stays pending (`queued`) instead of red. Open its **Details** page to see uncovered paths, eligible approvers, and any ignored reviews.
 
 ## `OWNERS` Files
@@ -38,7 +38,7 @@ For full reference details, see [docs/using.md](using.md), [docs/owners.md](owne
 - **Subdirectory `OWNERS` delegation:** Approvers in a directory can approve adding or editing `OWNERS` files in their directory and subdirectories (with normal non-self review), same as Prow. Root `OWNERS`, `.github`, and everything under `.github/` always require a root `OWNERS` approver. Unlike Prow, root approvers always remain eligible on every `OWNERS` file even under `options.no_parent_owners: true`, so a subdirectory with a sole or departed approver can still be updated without admin bypass.
 - **PR-time validation:** `owners-check` validates any added or modified `OWNERS` file in the PR head before merge, so broken syntax, unsupported Prow fields, or symlinks fail the `owners` check on the PR instead of breaking the repository.
 - **Vendored `OWNERS`:** `vendor/<subdir>/...` and `node_modules/**` `OWNERS` files are ignored automatically and inherit enclosing directory ownership (`vendor/OWNERS` still applies).
-- **`reviewers` role:** Does not grant merge approval, `/hold`, or `ready-for-pr`. Grants `/retest`, `/ok-to-test`, `/enqueue`, non-sensitive `/label` / `/remove-label`, and the `release-*` cherry-pick exemption in `pr-gate`.
+- **`reviewers` role:** Does not grant independent merge approval, `/hold`, or `ready-for-pr`. Satisfies the second-person review on an `approver`'s self-approved PR (for paths outside `OWNERS` and `.github/`), and grants `/retest`, `/ok-to-test`, `/enqueue`, non-sensitive `/label` / `/remove-label`, and the `release-*` cherry-pick exemption in `pr-gate`.
 
 ## Slash Command Rules
 

@@ -30,7 +30,7 @@ options:
 ## Path Inheritance And Root Escalation
 
 - Eligible approvers for a file are the union of `approvers` from its directory walking up to root, stopping at the first `OWNERS` file with `options.no_parent_owners: true`.
-- `options.no_parent_owners: true` requires at least one entry in that file's `approvers`. With a sole approver, that user's own pull requests cannot be approved (including by root approvers on non-root-only files).
+- `options.no_parent_owners: true` requires at least one entry in that file's `approvers`. A sole approver can still land changes to normal files via implicit author self-approval with an approving review from another `OWNERS` member; edits to `OWNERS` and `.github/**` paths still require another eligible approver (root approvers remain eligible).
 - Root `OWNERS`, any path beneath a non-terminal `OWNERS/` directory segment, `.github`, and any path under `.github/` (including `.github/OWNERS`) always require a root `OWNERS` approver.
 - Subdirectory `OWNERS` files outside `.github/` (such as `pkg/net/OWNERS` or a newly added `pkg/net/sub/OWNERS`) follow normal directory ownership so directory approvers can approve `OWNERS` additions and edits in their subtree. Unlike Prow, root `OWNERS` approvers always remain eligible on every `OWNERS` file even under `options.no_parent_owners: true` so a directory with a sole or departed approver can still be updated without admin bypass.
 - When a pull request or merge-group commit adds, modifies, or deletes an active `OWNERS` file (capped at 200 changed active `OWNERS` files per PR/commit), `owners-check` validates the changed files at the commit head (regular `100644` blob, strict `OWNERS` syntax, no root `OWNERS_ALIASES`, root `OWNERS` cannot be deleted or emptied) before approving. Small edits (up to 5 active `OWNERS` files) and cap violations are validated immediately on unapproved PRs and reported as `completed`/`failure` (`Invalid OWNERS file`) without failing org sweeps; larger edits are validated once the PR is otherwise approved.
@@ -39,7 +39,7 @@ options:
 - Pull requests with zero changed files still require a root `OWNERS` approver.
 - Renames require coverage for both `filename` and `previous_filename`.
 - Pull requests or merge-group commits at or above 3000 files, or where the paginated `/pulls/{n}/files` count does not match `pr.changed_files`, fail closed.
-- `reviewers` does not grant approval, `/hold`, or `ready-for-pr`. It grants `/retest`, `/ok-to-test`, `/enqueue`, non-sensitive `/label` and `/remove-label`, and the `release-*` cherry-pick exemption in `pr-gate`. See [docs/commands.md](commands.md) and [docs/pr-gate.md](pr-gate.md).
+- `reviewers` does not grant independent approval, `/hold`, or `ready-for-pr`. It satisfies the second-person review requirement on an `approver`-authored pull request (for paths outside `OWNERS` and `.github/`), and grants `/retest`, `/ok-to-test`, `/enqueue`, non-sensitive `/label` and `/remove-label`, and the `release-*` cherry-pick exemption in `pr-gate`. See [docs/commands.md](commands.md) and [docs/pr-gate.md](pr-gate.md).
 
 ## Review Rules
 
@@ -48,10 +48,11 @@ options:
 - Each reviewer's latest decision must be `APPROVED`. A later `CHANGES_REQUESTED` or `DISMISSED` from the same reviewer withdraws their approval, and there is no cross-approver `CHANGES_REQUESTED` veto.
 - Organization membership and repository `author_association` are not required. Any listed non-bot GitHub account matches.
 - Bot reviews (`user.type == "Bot"` or login ending in `[bot]`) are ignored.
-- Authors are not implicitly approved. Self-approval blocks `review.user.id == pr.user.id` only, matching Kubernetes Prow `/lgtm` and default GitHub `CODEOWNERS`.
+- Human `User` authors (non-bot, non-`Mannequin`, non-`Organization`) listed in `approvers` for a changed path outside `OWNERS` and `.github/**` implicitly satisfy ownership for that file, provided the pull request also has a valid `APPROVED` review (`review.user.id != pr.user.id`) from another non-bot user listed in `approvers` or `reviewers` in any active `OWNERS` file on the target base commit. Changes to `OWNERS` files (root `OWNERS`, active subdirectory `OWNERS`, `OWNERS_ALIASES`, non-terminal `OWNERS/` segments), `.github` / `.github/**`, and empty pull requests cannot be self-approved and still require another eligible `approver`. Direct self-reviews (`review.user.id == pr.user.id`) are always ignored.
+- Peer `OWNERS` membership lookup checks root and ancestor `OWNERS` files first without extra API calls, then lazily fetches remaining active `100644` sibling `OWNERS` files up to 1 MiB (shallowest first, capped at 200 files) without re-listing the git tree, stopping on the first match. On truncated git trees or past the 200-file cap, lookup fails closed to already-checked files (root and ancestors remain eligible) and records a note in the Check Run summary; unrelated malformed, oversized, or non-`100644` sibling `OWNERS` files are skipped so they grant no membership without breaking directory isolation.
 - `review.commit_id` must match `pr.head.sha`.
 - Approvals submitted at or before the pull request's latest `base_ref_changed` event are ignored as stale. The timestamp is read through a single GraphQL `timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT], last: 1)` query, failing closed on missing or null `nodes`, multiple nodes, unexpected `__typename`, or invalid timestamps.
-- The PR snapshot (state, head SHA, base ref, changed-file count, commit count, and hold label) is re-fetched after reading reviews and timeline state. If it drifted while state, head SHA, and base ref stayed the same, evaluation retries once; otherwise it fails closed.
+- The PR snapshot (state, head SHA, base ref, author, changed-file count, commit count, and hold label) is re-fetched after reading reviews and timeline state. If it drifted while state, head SHA, and base ref stayed the same, evaluation retries once; otherwise it fails closed.
 - The `DO NOT MERGE` label (configured via `hold_label` or `--hold-label`) blocks approval.
 
 ## Check Run Lifecycle

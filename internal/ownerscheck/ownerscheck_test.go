@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -81,6 +83,9 @@ type fakeClient struct {
 	mqEntriesCalls        int
 	filesSeq              map[int][][]gh.PullRequestFile
 	filesCalls            map[int]int
+	treeTruncated         bool
+	ownerModes            map[string]string
+	getFileErrByPath      map[string]error
 }
 
 func (f *fakeClient) RateLimitStatus() gh.RateLimitSnapshot {
@@ -134,9 +139,13 @@ func (f *fakeClient) ListTree(_ context.Context, _, _, sha string) ([]gh.TreeEnt
 	m := f.owners[sha]
 	entries := make([]gh.TreeEntry, 0, len(m))
 	for p := range m {
-		entries = append(entries, gh.TreeEntry{Path: p, Type: "blob", Mode: "100644"})
+		mode := "100644"
+		if custom := f.ownerModes[p]; custom != "" {
+			mode = custom
+		}
+		entries = append(entries, gh.TreeEntry{Path: p, Type: "blob", Mode: mode})
 	}
-	return entries, false, nil
+	return entries, f.treeTruncated, nil
 }
 func (f *fakeClient) ListTreeNonRecursive(_ context.Context, _, _, treeSHA string) ([]gh.TreeEntry, bool, error) {
 	f.mu.Lock()
@@ -184,6 +193,9 @@ func (f *fakeClient) GetFileRaw(_ context.Context, _, _, ref, p string) ([]byte,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.getFileCalls++
+	if err := f.getFileErrByPath[p]; err != nil {
+		return nil, err
+	}
 	b, ok := f.owners[ref][p]
 	if !ok {
 		return nil, errors.New("not found")
@@ -394,8 +406,8 @@ func TestOwnersCheckRules(t *testing.T) {
 		if res.Approved {
 			t.Fatal("expected PR author self-approval to be blocked")
 		}
-		if !strings.Contains(res.Summary, "self-approval blocked (PR author)") {
-			t.Errorf("expected summary to explain PR author self-approval block, got:\n%s", res.Summary)
+		if !strings.Contains(res.Summary, "self-review ignored (PR author)") {
+			t.Errorf("expected summary to explain PR author self-review ignore, got:\n%s", res.Summary)
 		}
 
 		// PR with invalid author ID <= 0 fails closed with failure conclusion
@@ -2186,6 +2198,629 @@ func TestV015ReliabilityFixes(t *testing.T) {
 		})
 		if err != nil || !resAdv.Approved {
 			t.Fatalf("expected lagged branch-head advance after ancestor merge to recover on retry, res=%+v err=%v", resAdv, err)
+		}
+	})
+}
+
+func TestAuthorSelfApproval(t *testing.T) {
+	newFixture := func() *fakeClient {
+		fc := baseFixture()
+		fc.owners["livebase111"] = map[string][]byte{
+			"OWNERS":                  []byte("approvers:\n  - RootOwner\nreviewers:\n  - RootRev\nemeritus_approvers:\n  - OldRoot\nemeritus_reviewers:\n  - OldRev\n"),
+			"pkg/net/OWNERS":          []byte("approvers:\n  - NetOwner\nreviewers:\n  - NetRev\n"),
+			"pkg/storage/OWNERS":      []byte("approvers:\n  - StorageOwner\nreviewers:\n  - StorageRev\n"),
+			"plugins/isolated/OWNERS": []byte("options:\n  no_parent_owners: true\napprovers:\n  - SoloOwner\n"),
+		}
+		return fc
+	}
+
+	t.Run("approver author self-approves with review from ancestor or sibling OWNERS member", func(t *testing.T) {
+		tests := []struct {
+			name             string
+			author           gh.User
+			files            []gh.PullRequestFile
+			reviews          []gh.Review
+			wantApproved     bool
+			wantGetFileCalls int
+			wantSelfPaths    int
+			wantNeedsPeer    bool
+			wantSubstr       string
+		}{
+			{
+				name:   "area approver with same-dir reviewer avoids sibling OWNERS reads",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 1, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:     true,
+				wantGetFileCalls: 2,
+				wantSelfPaths:    1,
+				wantSubstr:       "1 self-approved by author `NetOwner`",
+			},
+			{
+				name:   "area approver with outsider plus sibling-dir approver passes lazily without re-listing tree",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 20, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 2, User: gh.User{ID: 30, Login: "storageowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:01:00Z"},
+				},
+				wantApproved:  true,
+				wantSelfPaths: 1,
+				wantSubstr:    "1 self-approved by author `NetOwner`",
+			},
+			{
+				name:   "sole no_parent_owners approver with sibling OWNERS member passes",
+				author: gh.User{ID: 40, Login: "SoloOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "plugins/isolated/main.go"}},
+				reviews: []gh.Review{
+					{ID: 3, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  true,
+				wantSelfPaths: 1,
+				wantSubstr:    "1 self-approved by author `SoloOwner`",
+			},
+			{
+				name:   "root approver editing .github workflow cannot self-approve with non-root reviewer",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: ".github/workflows/ci.yaml"}},
+				reviews: []gh.Review{
+					{ID: 4, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 0,
+				wantSubstr:    "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "root approver editing .github CODEOWNERS cannot self-approve",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: ".github/CODEOWNERS"}},
+				reviews: []gh.Review{
+					{ID: 79, User: gh.User{ID: 2, Login: "rootrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 0,
+				wantSubstr:    "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "non-root approver cannot self-approve .github workflow",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: ".github/workflows/ci.yaml"}},
+				reviews: []gh.Review{
+					{ID: 5, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`.github/workflows/ci.yaml`",
+			},
+			{
+				name:   "direct approver review does not mark self-approved",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 6, User: gh.User{ID: 1, Login: "rootowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  true,
+				wantSelfPaths: 0,
+				wantSubstr:    "approved** (1 paths covered)",
+			},
+			{
+				name:          "approver author with no reviews waits for second-person OWNERS review",
+				author:        gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:         []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantNeedsPeer: true,
+				wantSubstr:    "requires an approving review from another OWNERS member",
+			},
+			{
+				name:   "approver author with external non-OWNERS review is rejected",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 7, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantNeedsPeer: true,
+				wantSubstr:    "requires an approving review from another OWNERS member",
+			},
+			{
+				name:   "emeritus member does not satisfy second-person OWNERS review",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 8, User: gh.User{ID: 98, Login: "oldroot"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 9, User: gh.User{ID: 97, Login: "oldrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantNeedsPeer: true,
+				wantSubstr:    "requires an approving review from another OWNERS member",
+			},
+			{
+				name:   "bot-suffix peer review with non-Bot type is ignored without sibling OWNERS reads",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 70, User: gh.User{ID: 31, Login: "storagerev[bot]", Type: "User"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:     false,
+				wantGetFileCalls: 2,
+				wantSelfPaths:    1,
+				wantNeedsPeer:    true,
+				wantSubstr:       "bot reviews are not counted",
+			},
+			{
+				name:   "bot peer review does not satisfy second-person OWNERS review",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 71, User: gh.User{ID: 31, Login: "storagerev", Type: "Bot"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantNeedsPeer: true,
+				wantSubstr:    "bot reviews are not counted",
+			},
+			{
+				name:   "withdrawn or stale peer review does not satisfy second-person OWNERS review",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 72, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+					{ID: 73, User: gh.User{ID: 31, Login: "storagerev"}, State: "CHANGES_REQUESTED", CommitID: "h1", SubmittedAt: "2026-12-09T01:05:00Z"},
+					{ID: 74, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "oldsha", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantNeedsPeer: true,
+				wantSubstr:    "requires an approving review from another OWNERS member",
+			},
+			{
+				name:   "OWNERS_ALIASES and non-terminal OWNERS segment cannot be self-approved",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "OWNERS_ALIASES"}, {Filename: "pkg/net/OWNERS/foo.go"}},
+				reviews: []gh.Review{
+					{ID: 75, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "reviewer-only author cannot self-approve",
+				author: gh.User{ID: 21, Login: "NetRev", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 10, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "emeritus approver author cannot self-approve",
+				author: gh.User{ID: 98, Login: "OldRoot", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 11, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "bot author cannot self-approve even if login matches approver",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "Bot"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 12, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "non-User author types (Mannequin, Organization, empty) cannot self-approve",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "Mannequin"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 76, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "Organization author type cannot self-approve",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "Organization"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 77, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "empty author type cannot self-approve",
+				author: gh.User{ID: 20, Login: "NetOwner"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 78, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "`pkg/net/dial.go`",
+			},
+			{
+				name:   "mixed PR passes when other area approver reviews",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}, {Filename: "pkg/storage/disk.go"}},
+				reviews: []gh.Review{
+					{ID: 13, User: gh.User{ID: 30, Login: "storageowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  true,
+				wantSelfPaths: 1,
+				wantSubstr:    "2 paths covered, 1 self-approved by author `NetOwner`",
+			},
+			{
+				name:   "mixed PR with outsider review skips sibling OWNERS reads and leaves NeedsPeerReview false",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}, {Filename: "pkg/storage/disk.go"}},
+				reviews: []gh.Review{
+					{ID: 14, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:     false,
+				wantGetFileCalls: 3, // OWNERS, pkg/net/OWNERS, pkg/storage/OWNERS only (not plugins/isolated/OWNERS)
+				wantSelfPaths:    1,
+				wantNeedsPeer:    false,
+				wantSubstr:       "1 of 2 paths uncovered, 1 self-approved by author `NetOwner`",
+			},
+			{
+				name:   "root OWNERS edit cannot be self-approved",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "OWNERS"}},
+				reviews: []gh.Review{
+					{ID: 15, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   ".github/OWNERS edit cannot be self-approved",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: ".github/OWNERS"}},
+				reviews: []gh.Review{
+					{ID: 16, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "subdirectory OWNERS edit cannot be self-approved",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/OWNERS"}, {Filename: "pkg/net/dial.go"}},
+				reviews: []gh.Review{
+					{ID: 17, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantSubstr:    "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "renamed subdirectory OWNERS cannot be self-approved",
+				author: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+				files:  []gh.PullRequestFile{{Filename: "pkg/net/README.md", PreviousFilename: "pkg/net/OWNERS"}},
+				reviews: []gh.Review{
+					{ID: 18, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved:  false,
+				wantSelfPaths: 1,
+				wantSubstr:    "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+			{
+				name:   "empty PR cannot be self-approved by root approver",
+				author: gh.User{ID: 1, Login: "RootOwner", Type: "User"},
+				files:  nil,
+				reviews: []gh.Review{
+					{ID: 19, User: gh.User{ID: 20, Login: "netowner"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"},
+				},
+				wantApproved: false,
+				wantSubstr:   "(OWNERS and .github/ paths cannot be self-approved)",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				fc := newFixture()
+				fc.owners["h1"] = fc.owners["livebase111"]
+				fc.prs[1] = &gh.PullRequest{
+					Number: 1, State: "open", User: tc.author,
+					Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+					Commits: 1, ChangedFiles: len(tc.files),
+				}
+				fc.files[1] = tc.files
+				fc.reviews[1] = tc.reviews
+
+				res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if res.Approved != tc.wantApproved {
+					t.Fatalf("Approved = %v, want %v; summary:\n%s", res.Approved, tc.wantApproved, res.Summary)
+				}
+				if fc.listTreeCalls != 1 {
+					t.Errorf("listTreeCalls = %d, want 1", fc.listTreeCalls)
+				}
+				if tc.wantGetFileCalls > 0 && fc.getFileCalls != tc.wantGetFileCalls {
+					t.Errorf("getFileCalls = %d, want %d", fc.getFileCalls, tc.wantGetFileCalls)
+				}
+				if len(res.Decisions) != 1 {
+					t.Fatalf("expected 1 decision, got %d", len(res.Decisions))
+				}
+				dec := res.Decisions[0]
+				if dec.SelfApprovedPaths != tc.wantSelfPaths {
+					t.Errorf("SelfApprovedPaths = %d, want %d", dec.SelfApprovedPaths, tc.wantSelfPaths)
+				}
+				if dec.NeedsPeerReview != tc.wantNeedsPeer {
+					t.Errorf("NeedsPeerReview = %v, want %v", dec.NeedsPeerReview, tc.wantNeedsPeer)
+				}
+				if tc.wantSubstr != "" && !strings.Contains(res.Summary, tc.wantSubstr) {
+					t.Errorf("expected summary to contain %q, got:\n%s", tc.wantSubstr, res.Summary)
+				}
+			})
+		}
+	})
+
+	t.Run("merge_group re-evaluates peer OWNERS membership against queued parent commit", func(t *testing.T) {
+		fc := newFixture()
+		// Queued PR #1 removes storagerev from pkg/storage/OWNERS.
+		fc.owners["mg1"] = map[string][]byte{
+			"OWNERS":             []byte("approvers:\n  - RootOwner\n"),
+			"pkg/net/OWNERS":     []byte("approvers:\n  - NetOwner\n"),
+			"pkg/storage/OWNERS": []byte("approvers:\n  - StorageOwner\n"),
+		}
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 30, Login: "StorageOwner"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr1head"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/storage/OWNERS"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 1, Login: "rootowner"}, State: "APPROVED", CommitID: "pr1head"}}
+
+		// Queued PR #2 relies on NetOwner self-approval + storagerev's review.
+		fc.prs[2] = &gh.PullRequest{
+			Number: 2, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "pr2head"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "pr2head"}}
+
+		fc.mqEntries = []gh.MergeQueueEntry{
+			{HeadCommitOID: "mg1", PRNumber: 1, PRHeadRefOID: "pr1head"},
+			{HeadCommitOID: "mg2", PRNumber: 2, PRHeadRefOID: "pr2head"},
+		}
+		fc.cmp = &gh.Comparison{
+			Status: "ahead", TotalCommits: 2,
+			Commits: []gh.Commit{
+				{SHA: "mg1", Parents: []gh.CommitRef{{SHA: "livebase111"}}},
+				{SHA: "mg2", Parents: []gh.CommitRef{{SHA: "mg1"}}},
+			},
+		}
+		fc.commitFiles = map[string][]gh.PullRequestFile{
+			"mg1": {{Filename: "pkg/storage/OWNERS"}},
+			"mg2": {{Filename: "pkg/net/dial.go"}},
+		}
+
+		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", BaseRef: "main", MergeGroupHead: "mg2", DryRun: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Approved {
+			t.Fatalf("expected merge_group to fail after PR #1 removed peer reviewer storagerev, got:\n%s", res.Summary)
+		}
+		if len(res.Decisions) != 2 || !res.Decisions[0].Approved || res.Decisions[1].Approved || !res.Decisions[1].NeedsPeerReview {
+			t.Fatalf("unexpected merge_group decisions: %+v", res.Decisions)
+		}
+	})
+
+	t.Run("LocalOwnersDir dry-run supports self-approval with sibling OWNERS member", func(t *testing.T) {
+		dir := t.TempDir()
+		for rel, content := range map[string]string{
+			"OWNERS":             "approvers:\n  - rootowner\n",
+			"pkg/net/OWNERS":     "approvers:\n  - netowner\n",
+			"pkg/storage/OWNERS": "reviewers:\n  - storagerev\n",
+		} {
+			full := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fc := baseFixture()
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "netowner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1"}}
+
+		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, LocalOwnersDir: dir, DryRun: true})
+		if err != nil || !res.Approved {
+			t.Fatalf("expected LocalOwnersDir self-approval with sibling reviewer to pass, res=%+v err=%v", res, err)
+		}
+		if fc.listTreeCalls != 0 {
+			t.Errorf("expected 0 ListTree calls with LocalOwnersDir, got %d", fc.listTreeCalls)
+		}
+	})
+
+	t.Run("truncated tree and unrelated broken sibling OWNERS do not fail closed, and API errors propagate", func(t *testing.T) {
+		// Truncated tree: real sibling reviewer degrades safely with summary note; ancestor review passes.
+		fcTrunc := newFixture()
+		fcTrunc.treeTruncated = true
+		fcTrunc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fcTrunc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fcTrunc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		res, err := Run(context.Background(), fcTrunc, Options{Owner: "o", Repo: "r", PRNumber: 1})
+		if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview || !strings.Contains(res.Summary, "git tree was truncated") {
+			t.Fatalf("expected truncated tree + sibling review to stay pending with truncation note, res=%+v err=%v", res, err)
+		}
+		if last := fcTrunc.updated[len(fcTrunc.updated)-1]; last.Status != "queued" || last.Conclusion != "" {
+			t.Fatalf("expected queued resting check on truncated tree, got %+v", last)
+		}
+		// Ancestor reviewer still passes on truncated tree.
+		fcTrunc.reviews[1] = []gh.Review{{ID: 2, User: gh.User{ID: 21, Login: "netrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		res, err = Run(context.Background(), fcTrunc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || !res.Approved {
+			t.Fatalf("expected ancestor reviewer to pass on truncated tree, res=%+v err=%v", res, err)
+		}
+
+		// Unrelated broken YAML and symlink sibling OWNERS files are skipped without failing closed.
+		fcBroken := newFixture()
+		fcBroken.owners["livebase111"]["a/broken/OWNERS"] = []byte("invalid_key:\n  - x\n")
+		fcBroken.owners["livebase111"]["a/sym/OWNERS"] = []byte("reviewers:\n  - symrev\n")
+		fcBroken.ownerModes = map[string]string{"a/sym/OWNERS": "120000"}
+		fcBroken.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fcBroken.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fcBroken.reviews[1] = []gh.Review{{ID: 3, User: gh.User{ID: 99, Login: "outsider"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview {
+			t.Fatalf("expected broken sibling OWNERS + outsider review to stay unapproved without error, res=%+v err=%v", res, err)
+		}
+		// Symlink sibling reviewer must not be accepted, while healthy sibling reviewer still passes.
+		fcBroken.reviews[1] = []gh.Review{{ID: 4, User: gh.User{ID: 95, Login: "symrev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || res.Approved {
+			t.Fatalf("expected symlink sibling reviewer to be ignored, res=%+v err=%v", res, err)
+		}
+		fcBroken.reviews[1] = []gh.Review{{ID: 5, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		res, err = Run(context.Background(), fcBroken, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || !res.Approved {
+			t.Fatalf("expected healthy sibling reviewer to pass despite unrelated broken OWNERS, res=%+v err=%v", res, err)
+		}
+
+		// API error during lazy sibling read fails closed and propagates.
+		fcErr := newFixture()
+		fcErr.getFileErrByPath = map[string]error{"pkg/storage/OWNERS": &gh.APIError{StatusCode: 503, Message: "unavailable"}}
+		fcErr.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fcErr.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fcErr.reviews[1] = []gh.Review{{ID: 6, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		if _, err := Run(context.Background(), fcErr, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true}); err == nil || !gh.IsTransientError(err) {
+			t.Fatalf("expected transient error from HasAnyMember to propagate, got %v", err)
+		}
+	})
+
+	t.Run("base_ref_changed invalidates peer review, held PR skips sibling lookup, and author drift fails closed", func(t *testing.T) {
+		fc := newFixture()
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		fc.baseRefChanged[1] = time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC)
+
+		res, err := Run(context.Background(), fc, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || res.Approved || !res.Decisions[0].NeedsPeerReview || !strings.Contains(res.Summary, "stale approval before base branch change") {
+			t.Fatalf("expected base_ref_changed to invalidate peer review, res=%+v err=%v", res, err)
+		}
+
+		// Held PR skips sibling OWNERS reads and leaves NeedsPeerReview false.
+		fcHeld := newFixture()
+		fcHeld.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1, Labels: []gh.Label{{Name: DefaultHoldLabel}},
+		}
+		fcHeld.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fcHeld.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1", SubmittedAt: "2026-12-09T01:00:00Z"}}
+		resHeld, err := Run(context.Background(), fcHeld, Options{Owner: "o", Repo: "r", PRNumber: 1, DryRun: true})
+		if err != nil || resHeld.Approved || !resHeld.Decisions[0].Held || resHeld.Decisions[0].NeedsPeerReview {
+			t.Fatalf("expected held PR to skip peer check and leave NeedsPeerReview=false, res=%+v err=%v", resHeld, err)
+		}
+		// Only root OWNERS and pkg/net/OWNERS should be read (2 files), not sibling OWNERS.
+		if fcHeld.getFileCalls != 2 {
+			t.Errorf("expected 2 ancestor GetFileRaw calls on held PR, got %d", fcHeld.getFileCalls)
+		}
+
+		// Author ID, Login, and Type drift all trigger snapshotDriftError.
+		before := &gh.PullRequest{Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"}, Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"}, ChangedFiles: 1, Commits: 1}
+		for name, mutated := range map[string]gh.User{
+			"id":    {ID: 99, Login: "NetOwner", Type: "User"},
+			"login": {ID: 20, Login: "ghost", Type: "User"},
+			"type":  {ID: 20, Login: "NetOwner", Type: "Bot"},
+		} {
+			after := *before
+			after.User = mutated
+			var driftErr *snapshotDriftError
+			if err := verifyPRSnapshot(before, &after, DefaultHoldLabel); !errors.As(err, &driftErr) {
+				t.Fatalf("expected snapshotDriftError on author %s drift, got %v", name, err)
+			}
+		}
+	})
+
+	t.Run("RunSweep caches sibling OWNERS reads and skips unchanged self-approved summaries across base SHA moves", func(t *testing.T) {
+		fc := newFixture()
+		fc.owners["livebase222"] = fc.owners["livebase111"]
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.prs[2] = &gh.PullRequest{
+			Number: 2, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h2"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/dial.go"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h1"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev"}, State: "APPROVED", CommitID: "h2"}}
+		fc.openPRs = []gh.OpenPullRequestSummary{
+			{Number: 1, HeadRefOID: "h1", BaseRefName: "main"},
+			{Number: 2, HeadRefOID: "h2", BaseRefName: "main"},
+		}
+		fc.checkRuns = map[string][]gh.CheckRun{}
+
+		ownersApp := &struct {
+			ID   int64  `json:"id"`
+			Slug string `json:"slug"`
+		}{ID: 777, Slug: "substrate-owners-bot"}
+		results, err := RunSweep(context.Background(), fc, Options{Owner: "o", Repo: "r", OwnersAppID: 777, SweepConcurrency: 1}, 0)
+		if err != nil || len(results) != 2 || !results[0].Approved || !results[1].Approved {
+			t.Fatalf("expected both self-approved PRs to pass sweep, results=%+v err=%v", results, err)
+		}
+		if fc.listTreeCalls != 1 {
+			t.Errorf("expected 1 cached ListTree call across sweep, got %d", fc.listTreeCalls)
+		}
+		// OWNERS, pkg/net/OWNERS, and pkg/storage/OWNERS should each be fetched once across both PRs.
+		if fc.getFileCalls != 3 {
+			t.Errorf("expected 3 cached GetFileRaw calls across sweep, got %d", fc.getFileCalls)
+		}
+		// Seed existing check runs from first sweep, move base SHA, and verify second sweep skips unchanged publish.
+		for _, cr := range fc.created {
+			fc.checkRuns[cr.HeadSHA] = []gh.CheckRun{{
+				ID: 10, Name: cr.Name, Status: cr.Status, Conclusion: cr.Conclusion,
+				Output: cr.Output, App: ownersApp,
+			}}
+		}
+		fc.created = nil
+		fc.branchSHAs["main"] = "livebase222"
+		results2, err := RunSweep(context.Background(), fc, Options{Owner: "o", Repo: "r", OwnersAppID: 777, SweepConcurrency: 1}, 0)
+		if err != nil || len(results2) != 2 || len(fc.created) != 0 {
+			t.Fatalf("expected unchanged self-approved sweep to skip republish across base SHA move, created=%d err=%v", len(fc.created), err)
 		}
 	})
 }

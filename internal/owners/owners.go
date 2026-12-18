@@ -507,6 +507,11 @@ func normalizeHandles(field string, raw []string) ([]string, error) {
 type Tree struct {
 	// byDir maps cleaned posix directory ("." for root) to parsed OWNERS config.
 	byDir map[string]Config
+	// baseSHA, truncated, and unloadedOwners record metadata from LoadFromSHA so
+	// HasAnyMember can lazily inspect sibling OWNERS files without re-listing the tree.
+	baseSHA        string
+	truncated      bool
+	unloadedOwners []string
 }
 
 // NewTree builds a validated Tree from repo-relative OWNERS file paths to raw YAML bytes
@@ -572,13 +577,31 @@ func IsRootOnlyPath(filePath string) bool {
 	if c == ".github" || strings.HasPrefix(c, ".github/") {
 		return true
 	}
-	if c == "OWNERS_ALIASES" || strings.HasPrefix(c, "OWNERS_ALIASES/") {
-		return true
-	}
 	if c == "OWNERS" {
 		return true
 	}
-	segs := strings.Split(c, "/")
+	return isOwnersAliasOrNonTerminalPath(c)
+}
+
+// IsOwnersPath reports whether filePath is an active OWNERS file, OWNERS_ALIASES,
+// or beneath a non-terminal OWNERS directory segment outside ignored vendor paths.
+// Non-canonical paths fail closed as true.
+func IsOwnersPath(filePath string) bool {
+	c, err := CleanPath(filePath)
+	if err != nil {
+		return true
+	}
+	if isActiveOwnersFilePath(c) {
+		return true
+	}
+	return isOwnersAliasOrNonTerminalPath(c)
+}
+
+func isOwnersAliasOrNonTerminalPath(clean string) bool {
+	if clean == "OWNERS_ALIASES" || strings.HasPrefix(clean, "OWNERS_ALIASES/") {
+		return true
+	}
+	segs := strings.Split(clean, "/")
 	// non-terminal OWNERS directory segments stay root-only; terminal <dir>/OWNERS outside .github follows directory ownership
 	for i := 0; i < len(segs)-1; i++ {
 		if segs[i] == "OWNERS" && !isIgnoredOwnersDir(strings.Join(segs[:i], "/")) {
@@ -664,7 +687,7 @@ func (t *Tree) IsRootApprover(login string) bool {
 	return slices.Contains(t.byDir["."].Approvers, strings.ToLower(login))
 }
 
-// IsAnyApprover reports whether login appears as an approver in any OWNERS file
+// IsAnyApprover reports whether login appears as an approver in any loaded OWNERS file
 func (t *Tree) IsAnyApprover(login string) bool {
 	lower := strings.ToLower(login)
 	for _, cfg := range t.byDir {
@@ -675,7 +698,7 @@ func (t *Tree) IsAnyApprover(login string) bool {
 	return false
 }
 
-// IsAnyMember reports whether login appears as an approver or reviewer in any OWNERS file
+// IsAnyMember reports whether login appears as an approver or reviewer in any loaded OWNERS file
 func (t *Tree) IsAnyMember(login string) bool {
 	lower := strings.ToLower(login)
 	for _, cfg := range t.byDir {
@@ -684,6 +707,76 @@ func (t *Tree) IsAnyMember(login string) bool {
 		}
 	}
 	return false
+}
+
+// HasAnyMember reports whether any login in logins appears as an approver or reviewer
+// in any active OWNERS file at the commit this tree was loaded from.
+// Already-loaded OWNERS files are checked first. Remaining active 100644 OWNERS files
+// within maxOwnersFileBytes from the initial tree listing are fetched lazily (shallowest
+// first, capped at MaxPeerOwnersFiles) without re-listing the git tree, stopping on the
+// first match. On truncated git trees or past MaxPeerOwnersFiles, lookup fails closed to
+// already-checked files and returns a non-empty incompleteReason. Unrelated sibling OWNERS
+// files with invalid syntax are skipped so they grant no membership without breaking
+// directory isolation; API/transport errors and nil readers for unloaded siblings fail closed.
+func (t *Tree) HasAnyMember(ctx context.Context, r RepoReader, owner, repo string, logins []string) (bool, string, error) {
+	if len(logins) == 0 {
+		return false, "", nil
+	}
+	needles := make([]string, 0, len(logins))
+	seen := make(map[string]struct{}, len(logins))
+	for _, raw := range logins {
+		if raw == "" {
+			continue
+		}
+		lower := strings.ToLower(raw)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		if t.IsAnyMember(lower) {
+			return true, "", nil
+		}
+		needles = append(needles, lower)
+	}
+	if len(needles) == 0 {
+		return false, "", nil
+	}
+	if t.truncated {
+		return false, "git tree was truncated; only root and ancestor OWNERS files were checked", nil
+	}
+	if t.baseSHA == "" || len(t.unloadedOwners) == 0 {
+		return false, "", nil
+	}
+	if r == nil {
+		return false, "", fmt.Errorf("repo reader is required to check unloaded OWNERS files at %s", t.baseSHA)
+	}
+
+	limit := len(t.unloadedOwners)
+	capped := false
+	if limit > MaxPeerOwnersFiles {
+		limit = MaxPeerOwnersFiles
+		capped = true
+	}
+	for _, p := range t.unloadedOwners[:limit] {
+		data, err := r.GetFileRaw(ctx, owner, repo, t.baseSHA, p)
+		if err != nil {
+			return false, "", fmt.Errorf("failed to read %q at %s: %w", p, t.baseSHA, err)
+		}
+		cfg, err := Parse(data)
+		if err != nil {
+			// skip malformed unrelated sibling OWNERS files (fail closed for membership)
+			continue
+		}
+		for _, lower := range needles {
+			if slices.Contains(cfg.Approvers, lower) || slices.Contains(cfg.Reviewers, lower) {
+				return true, "", nil
+			}
+		}
+	}
+	if capped {
+		return false, fmt.Sprintf("sibling OWNERS scan reached the %d-file cap; only root, ancestor, and the first %d sibling OWNERS files were checked", MaxPeerOwnersFiles, MaxPeerOwnersFiles), nil
+	}
+	return false, "", nil
 }
 
 // AncestorOwnersPaths returns all candidate OWNERS file paths along ancestor directories of paths
@@ -752,7 +845,10 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 		return nil, fmt.Errorf("failed to list git tree at %s: %w", sha, err)
 	}
 
-	var ownersPaths []string
+	var (
+		ownersPaths    []string
+		unloadedOwners []string
+	)
 	switch {
 	case truncated:
 		if len(changedPaths) == 0 {
@@ -776,6 +872,7 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 			candidateSet[c] = struct{}{}
 		}
 		ownersInTree := make(map[string]struct{}, len(candidates))
+		unloadedInTree := make(map[string]struct{})
 		for _, entry := range entries {
 			if entry.Type == "tree" {
 				continue
@@ -788,6 +885,9 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 			}
 			approx := strings.TrimLeft(path.Clean(entry.Path), "/")
 			if _, needed := candidateSet[approx]; !needed {
+				if clean, err := CleanPath(entry.Path); err == nil && !isIgnoredOwnersDir(path.Dir(clean)) && entry.Mode == "100644" && entry.Size <= maxOwnersFileBytes {
+					unloadedInTree[clean] = struct{}{}
+				}
 				continue
 			}
 			clean, err := CleanPath(entry.Path)
@@ -803,6 +903,19 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 			if _, ok := ownersInTree[c]; ok {
 				ownersPaths = append(ownersPaths, c)
 			}
+		}
+		if len(unloadedInTree) > 0 {
+			unloadedOwners = make([]string, 0, len(unloadedInTree))
+			for p := range unloadedInTree {
+				unloadedOwners = append(unloadedOwners, p)
+			}
+			// check shallower OWNERS files first so common area files match before deep leaves
+			slices.SortFunc(unloadedOwners, func(a, b string) int {
+				if da, db := strings.Count(a, "/"), strings.Count(b, "/"); da != db {
+					return da - db
+				}
+				return strings.Compare(a, b)
+			})
 		}
 	default:
 		ownersInTree := make(map[string]struct{})
@@ -848,6 +961,9 @@ func LoadFromSHA(ctx context.Context, r RepoReader, owner, repo, sha string, cha
 	if err != nil {
 		return nil, fmt.Errorf("failed to load OWNERS tree at %s: %w", sha, err)
 	}
+	tree.baseSHA = sha
+	tree.truncated = truncated
+	tree.unloadedOwners = unloadedOwners
 	return tree, nil
 }
 
@@ -855,6 +971,9 @@ const (
 	// MaxValidateChangedOwners caps how many active OWNERS files a single PR or merge-group
 	// commit can modify so one PR cannot exhaust the shared installation API rate limit.
 	MaxValidateChangedOwners = 200
+	// MaxPeerOwnersFiles caps how many unloaded sibling OWNERS files HasAnyMember fetches
+	// lazily when checking second-person review membership on self-approved PRs.
+	MaxPeerOwnersFiles = 200
 	// MaxValidateChangedOwnersDepth caps the maximum directory depth (slash count) of any
 	// changed active OWNERS path validated at PR head or merge-group commit.
 	MaxValidateChangedOwnersDepth = 32
