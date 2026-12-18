@@ -505,18 +505,31 @@ func Run(ctx context.Context, client Client, opts Options) ([]PRAction, error) {
 	return actions, errors.Join(errs...)
 }
 
-// readCacheClient caches immutable SHA-addressed tree and file reads within one Run call
+// readCacheClient caches immutable SHA-addressed tree, file, and blob reads within one Run call
 // via owners.ReadCache so --sweep-queued and shared-SHA multi-PR reconciles do not refetch OWNERS per PR.
 type readCacheClient struct {
 	Client
 	reads *owners.ReadCache
 }
 
-func newReadCacheClient(base Client) *readCacheClient {
-	return &readCacheClient{
+type readCacheBlobClient struct {
+	*readCacheClient
+	blobs owners.BlobBatchReader
+}
+
+func (c *readCacheBlobClient) GetBlobsBySHA(ctx context.Context, owner, repo string, shas []string) (map[string]gh.BlobObject, error) {
+	return c.reads.GetBlobsBySHA(ctx, c.blobs, owner, repo, shas)
+}
+
+func newReadCacheClient(base Client) Client {
+	rc := &readCacheClient{
 		Client: base,
 		reads:  owners.NewReadCache(),
 	}
+	if br, ok := base.(owners.BlobBatchReader); ok {
+		return &readCacheBlobClient{readCacheClient: rc, blobs: br}
+	}
+	return rc
 }
 
 func (c *readCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {

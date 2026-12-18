@@ -510,7 +510,8 @@ func RunSweep(ctx context.Context, client Client, opts Options, since time.Durat
 	if opts.nowFn != nil {
 		now = opts.nowFn
 	}
-	cachedClient := newSweepCacheClient(client)
+	reads := owners.NewReadCache()
+	cachedClient := newSweepCacheClient(client, reads)
 	var (
 		results []*Result
 		errs    []error
@@ -518,7 +519,7 @@ func RunSweep(ctx context.Context, client Client, opts Options, since time.Durat
 
 	// Backfill stalled merge_group entries first so lost merge_group dispatches recover quickly
 	// even on large repositories with many open PRs.
-	mgResults, mgStopped, mgErr := sweepMergeGroups(ctx, client, cachedClient, opts, now)
+	mgResults, mgStopped, mgErr := sweepMergeGroups(ctx, client, reads, opts, now)
 	results = append(results, mgResults...)
 	if mgErr != nil {
 		errs = append(errs, mgErr)
@@ -690,20 +691,41 @@ func checkSweepRateLimit(client Client, configuredFloor int) error {
 	return nil
 }
 
-// readCacheClient shares immutable SHA-addressed git tree and file caches via owners.ReadCache
+type hasReadCache interface {
+	readCache() *owners.ReadCache
+}
+
+// readCacheClient shares immutable SHA-addressed git tree, file, and blob caches via owners.ReadCache
 // without caching mutable GetBranchHeadSHA calls.
 type readCacheClient struct {
 	Client
 	reads *owners.ReadCache
 }
 
+func (c *readCacheClient) readCache() *owners.ReadCache { return c.reads }
+
+type readCacheBlobClient struct {
+	*readCacheClient
+	blobs owners.BlobBatchReader
+}
+
+func (c *readCacheBlobClient) GetBlobsBySHA(ctx context.Context, owner, repo string, shas []string) (map[string]gh.BlobObject, error) {
+	return c.reads.GetBlobsBySHA(ctx, c.blobs, owner, repo, shas)
+}
+
 func newReadCacheClient(base Client) Client {
-	switch base.(type) {
-	case *readCacheClient, *sweepCacheClient:
+	if _, ok := base.(hasReadCache); ok {
 		return base
-	default:
-		return &readCacheClient{Client: base, reads: owners.NewReadCache()}
 	}
+	return newReadCacheClientWith(base, owners.NewReadCache())
+}
+
+func newReadCacheClientWith(base Client, reads *owners.ReadCache) Client {
+	rc := &readCacheClient{Client: base, reads: reads}
+	if br, ok := base.(owners.BlobBatchReader); ok {
+		return &readCacheBlobClient{readCacheClient: rc, blobs: br}
+	}
+	return rc
 }
 
 func (c *readCacheClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
@@ -718,7 +740,7 @@ func (c *readCacheClient) GetFileRaw(ctx context.Context, owner, repo, ref, file
 	return c.reads.GetFileRaw(ctx, c.Client, owner, repo, ref, filePath)
 }
 
-func sweepMergeGroups(ctx context.Context, client Client, cache *sweepCacheClient, opts Options, now func() time.Time) ([]*Result, bool, error) {
+func sweepMergeGroups(ctx context.Context, client Client, reads *owners.ReadCache, opts Options, now func() time.Time) ([]*Result, bool, error) {
 	refs, err := client.ListMatchingRefs(ctx, opts.Owner, opts.Repo, MergeQueueRefPrefix)
 	if err != nil {
 		return nil, gh.IsRateLimitError(err) || ctx.Err() != nil, fmt.Errorf("failed to list active merge queue refs: %w", err)
@@ -755,7 +777,7 @@ func sweepMergeGroups(ctx context.Context, client Client, cache *sweepCacheClien
 	if checkName == "" {
 		checkName = DefaultCheckName
 	}
-	mgClient := &readCacheClient{Client: client, reads: cache.reads}
+	mgClient := newReadCacheClientWith(client, reads)
 	mgStartedAt := now()
 	seenHeads := make(map[string]struct{})
 	var (
@@ -954,13 +976,28 @@ type sweepCacheClient struct {
 	matchingRefs *flightCache[[]gh.GitRef]
 }
 
-func newSweepCacheClient(base Client) *sweepCacheClient {
-	return &sweepCacheClient{
+func (c *sweepCacheClient) readCache() *owners.ReadCache { return c.reads }
+
+type sweepCacheBlobClient struct {
+	*sweepCacheClient
+	blobs owners.BlobBatchReader
+}
+
+func (c *sweepCacheBlobClient) GetBlobsBySHA(ctx context.Context, owner, repo string, shas []string) (map[string]gh.BlobObject, error) {
+	return c.reads.GetBlobsBySHA(ctx, c.blobs, owner, repo, shas)
+}
+
+func newSweepCacheClient(base Client, reads *owners.ReadCache) Client {
+	sc := &sweepCacheClient{
 		Client:       base,
-		reads:        owners.NewReadCache(),
+		reads:        reads,
 		branchSHAs:   newFlightCache[string](),
 		matchingRefs: newFlightCache[[]gh.GitRef](),
 	}
+	if br, ok := base.(owners.BlobBatchReader); ok {
+		return &sweepCacheBlobClient{sweepCacheClient: sc, blobs: br}
+	}
+	return sc
 }
 
 func (c *sweepCacheClient) GetBranchHeadSHA(ctx context.Context, owner, repo, branch string) (string, error) {

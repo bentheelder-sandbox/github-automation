@@ -905,6 +905,91 @@ func TestClientHardening(t *testing.T) {
 			srvBad.Close()
 		}
 	})
+
+	t.Run("GetBlobsBySHA batches GraphQL blob reads, dedupes, chunks, and fails closed", func(t *testing.T) {
+		var calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var req struct {
+				Variables map[string]any `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			repoMap := make(map[string]any)
+			for k, v := range req.Variables {
+				if !strings.HasPrefix(k, "b") {
+					continue
+				}
+				sha := v.(string)
+				switch sha {
+				case "sha-bin":
+					repoMap[k] = map[string]any{"__typename": "Blob", "byteSize": 4, "isBinary": true, "isTruncated": false, "text": nil}
+				case "sha-trunc":
+					repoMap[k] = map[string]any{"__typename": "Blob", "byteSize": 600000, "isBinary": false, "isTruncated": true, "text": "partial"}
+				default:
+					repoMap[k] = map[string]any{"__typename": "Blob", "byteSize": len(sha), "isBinary": false, "isTruncated": false, "text": "content:" + sha}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repoMap}})
+		}))
+		defer srv.Close()
+
+		c := NewClient("tok", WithGraphQLURL(srv.URL))
+		// Empty slice makes zero requests.
+		empty, err := c.GetBlobsBySHA(context.Background(), "o", "r", nil)
+		if err != nil || len(empty) != 0 || calls != 0 {
+			t.Fatalf("expected empty result with 0 calls, got %v err=%v calls=%d", empty, err, calls)
+		}
+
+		// 55 unique SHAs + duplicates -> 2 GraphQL requests (50 + 5).
+		shas := make([]string, 0, MaxGraphQLBlobBatch+7)
+		shas = append(shas, "sha-bin", "sha-trunc", "sha-bin")
+		for i := 0; i < MaxGraphQLBlobBatch+3; i++ {
+			shas = append(shas, fmt.Sprintf("sha-%03d", i))
+		}
+		got, err := c.GetBlobsBySHA(context.Background(), "o", "r", shas)
+		if err != nil {
+			t.Fatalf("GetBlobsBySHA failed: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("expected 2 chunked GraphQL calls for %d unique blobs, got %d", MaxGraphQLBlobBatch+5, calls)
+		}
+		if len(got) != MaxGraphQLBlobBatch+5 {
+			t.Fatalf("expected %d blobs, got %d", MaxGraphQLBlobBatch+5, len(got))
+		}
+		if !got["sha-bin"].IsBinary || got["sha-bin"].HasText {
+			t.Errorf("unexpected binary blob: %+v", got["sha-bin"])
+		}
+		if !got["sha-trunc"].IsTruncated || !got["sha-trunc"].HasText || got["sha-trunc"].ByteSize != 600000 {
+			t.Errorf("unexpected truncated blob: %+v", got["sha-trunc"])
+		}
+		if got["sha-000"].Text != "content:sha-000" || !got["sha-000"].HasText {
+			t.Errorf("unexpected text blob: %+v", got["sha-000"])
+		}
+
+		if _, err := c.GetBlobsBySHA(context.Background(), "o", "r", []string{""}); err == nil {
+			t.Fatal("expected empty sha to fail")
+		}
+
+		badBodies := []string{
+			`{"data":{"repository":null}}`,
+			`{"data":{"repository":{}}}`,
+			`{"data":{"repository":{"b0":null}}}`,
+			`{"data":{"repository":{"b0":{"__typename":"Tree"}}}}`,
+			`{"data":{"repository":{"b0":{"__typename":"Blob","byteSize":-1,"isBinary":false,"isTruncated":false,"text":""}}}}`,
+		}
+		for _, body := range badBodies {
+			srvBad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			if _, err := NewClient("tok", WithGraphQLURL(srvBad.URL)).GetBlobsBySHA(context.Background(), "o", "r", []string{"sha-1"}); err == nil {
+				t.Errorf("expected fail-closed error for %s", body)
+			}
+			srvBad.Close()
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

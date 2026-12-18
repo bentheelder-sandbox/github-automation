@@ -16,6 +16,7 @@ package ownerscheck
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -2841,6 +2842,59 @@ func TestAuthorSelfApproval(t *testing.T) {
 		}
 	})
 
+	t.Run("merge_group chain caches unchanged sibling OWNERS blobs by blob SHA across distinct parent commits", func(t *testing.T) {
+		fc := newFixture()
+		// Two commits in a merge_group chain: base1 -> c1 (PR #1) -> c2 (PR #2).
+		// Neither PR edits OWNERS, so pkg/storage/OWNERS has the exact same blob content/SHA across both parents.
+		fc.branchSHAs["main"] = "base1"
+		fc.owners["base1"] = fc.owners["livebase111"]
+		fc.owners["c1"] = fc.owners["livebase111"]
+		fc.mqEntries = []gh.MergeQueueEntry{
+			{HeadCommitOID: "c1", BaseCommitOID: "base1", PRNumber: 1, PRHeadRefOID: "h1"},
+			{HeadCommitOID: "mg2", BaseCommitOID: "base1", PRNumber: 2, PRHeadRefOID: "h2"},
+		}
+		fc.cmp = &gh.Comparison{
+			Status:       "ahead",
+			TotalCommits: 2,
+			Commits: []gh.Commit{
+				{SHA: "c1", Parents: []gh.CommitRef{{SHA: "base1"}}},
+				{SHA: "mg2", Parents: []gh.CommitRef{{SHA: "c1"}}},
+			},
+		}
+		fc.commitFiles = map[string][]gh.PullRequestFile{
+			"c1":  {{Filename: "pkg/net/a.go"}},
+			"mg2": {{Filename: "pkg/net/b.go"}},
+		}
+		fc.prs[1] = &gh.PullRequest{
+			Number: 1, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h1"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.prs[2] = &gh.PullRequest{
+			Number: 2, State: "open", User: gh.User{ID: 20, Login: "NetOwner", Type: "User"},
+			Base: gh.PullRequestRef{Ref: "main"}, Head: gh.PullRequestRef{SHA: "h2"},
+			Commits: 1, ChangedFiles: 1,
+		}
+		fc.files[1] = []gh.PullRequestFile{{Filename: "pkg/net/a.go"}}
+		fc.files[2] = []gh.PullRequestFile{{Filename: "pkg/net/b.go"}}
+		fc.reviews[1] = []gh.Review{{ID: 1, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h1"}}
+		fc.reviews[2] = []gh.Review{{ID: 2, User: gh.User{ID: 31, Login: "storagerev", Type: "User"}, State: "APPROVED", CommitID: "h2"}}
+
+		bc := newBatchBlobFakeClient(fc)
+		res, err := Run(context.Background(), bc, Options{Owner: "o", Repo: "r", BaseRef: "main", MergeGroupHead: "mg2", DryRun: true})
+		if err != nil || !res.Approved || len(res.Decisions) != 2 {
+			t.Fatalf("expected merge_group chain to pass with batched sibling lookup, res=%+v err=%v", res, err)
+		}
+		// Unchanged sibling OWNERS blobs should be fetched via GraphQL once across both distinct parent commits (base1 and c1).
+		if bc.blobBatchCalls != 1 {
+			t.Errorf("expected 1 cached GetBlobsBySHA call across both merge_group parents, got %d", bc.blobBatchCalls)
+		}
+		// Only root + pkg/net OWNERS at base1 and c1 (4 ancestor GetFileRaw calls), zero GetFileRaw calls for siblings.
+		if fc.getFileCalls != 4 {
+			t.Errorf("expected 4 ancestor GetFileRaw calls (0 sibling REST reads), got %d", fc.getFileCalls)
+		}
+	})
+
 	t.Run("RunSweep caches sibling OWNERS reads and skips unchanged self-approved summaries across base SHA moves", func(t *testing.T) {
 		fc := newFixture()
 		fc.owners["livebase222"] = fc.owners["livebase111"]
@@ -2893,4 +2947,54 @@ func TestAuthorSelfApproval(t *testing.T) {
 			t.Fatalf("expected unchanged self-approved sweep to skip republish across base SHA move, created=%d err=%v", len(fc.created), err)
 		}
 	})
+}
+
+type batchBlobFakeClient struct {
+	*fakeClient
+	blobBatchCalls int
+	blobsBySHA     map[string]gh.BlobObject
+}
+
+func newBatchBlobFakeClient(fc *fakeClient) *batchBlobFakeClient {
+	return &batchBlobFakeClient{
+		fakeClient: fc,
+		blobsBySHA: make(map[string]gh.BlobObject),
+	}
+}
+
+func (b *batchBlobFakeClient) ListTree(ctx context.Context, owner, repo, sha string) ([]gh.TreeEntry, bool, error) {
+	entries, truncated, err := b.fakeClient.ListTree(ctx, owner, repo, sha)
+	if err != nil {
+		return nil, false, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m := b.owners[sha]
+	for i := range entries {
+		if data, ok := m[entries[i].Path]; ok {
+			sum := sha256.Sum256(data)
+			blobSHA := fmt.Sprintf("%x", sum[:20])
+			entries[i].SHA = blobSHA
+			entries[i].Size = int64(len(data))
+			b.blobsBySHA[blobSHA] = gh.BlobObject{
+				ByteSize: int64(len(data)),
+				Text:     string(data),
+				HasText:  true,
+			}
+		}
+	}
+	return entries, truncated, nil
+}
+
+func (b *batchBlobFakeClient) GetBlobsBySHA(_ context.Context, _, _ string, shas []string) (map[string]gh.BlobObject, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blobBatchCalls++
+	out := make(map[string]gh.BlobObject, len(shas))
+	for _, s := range shas {
+		if blob, ok := b.blobsBySHA[s]; ok {
+			out[s] = blob
+		}
+	}
+	return out, nil
 }

@@ -142,3 +142,118 @@ func TestReadCache(t *testing.T) {
 		t.Fatalf("expected 1 cached ListTreeNonRecursive call, got %d", got)
 	}
 }
+
+type countingBlobReader struct {
+	mu          sync.Mutex
+	calls       int
+	fetchedSHAs []string
+	gate        chan struct{}
+	failOnce    bool
+	omitSHA     string
+	blobs       map[string]gh.BlobObject
+}
+
+func (r *countingBlobReader) GetBlobsBySHA(_ context.Context, _, _ string, shas []string) (map[string]gh.BlobObject, error) {
+	if r.gate != nil {
+		<-r.gate
+	}
+	r.mu.Lock()
+	r.calls++
+	r.fetchedSHAs = append(r.fetchedSHAs, shas...)
+	fail := r.failOnce
+	r.failOnce = false
+	omit := r.omitSHA
+	r.mu.Unlock()
+	if fail {
+		return nil, errors.New("transient graphql error")
+	}
+	out := make(map[string]gh.BlobObject, len(shas))
+	for _, s := range shas {
+		if s == omit {
+			continue
+		}
+		if b, ok := r.blobs[s]; ok {
+			out[s] = b
+		}
+	}
+	return out, nil
+}
+
+func TestReadCacheBlobs(t *testing.T) {
+	cache := NewReadCache()
+	reader := &countingBlobReader{
+		gate: make(chan struct{}),
+		blobs: map[string]gh.BlobObject{
+			"b1": {ByteSize: 10, Text: "text-b1", HasText: true},
+			"b2": {ByteSize: 10, Text: "text-b2", HasText: true},
+			"b3": {ByteSize: 10, Text: "text-b3", HasText: true},
+		},
+	}
+
+	// Overlapping concurrent requests deduplicate shared blob SHAs via singleflight.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			got, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b1", "b2", "b1"})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got["b1"].Text != "text-b1" || got["b2"].Text != "text-b2" {
+				errs <- errors.New("unexpected blob content for b1/b2")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			got, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b2", "b3"})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got["b2"].Text != "text-b2" || got["b3"].Text != "text-b3" {
+				errs <- errors.New("unexpected blob content for b2/b3")
+			}
+		}()
+	}
+	close(reader.gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("unexpected concurrent blob cache error: %v", err)
+	}
+	// Each unique blob SHA should have been fetched exactly once across all 8 goroutines.
+	if len(reader.fetchedSHAs) != 3 {
+		t.Fatalf("expected 3 total blob SHA fetches across overlapping concurrent calls, got %d (%v)", len(reader.fetchedSHAs), reader.fetchedSHAs)
+	}
+
+	// Partial hit only fetches the new SHA.
+	reader.blobs["b4"] = gh.BlobObject{ByteSize: 10, Text: "text-b4", HasText: true}
+	reader.fetchedSHAs = nil
+	got, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b1", "b4"})
+	if err != nil || got["b1"].Text != "text-b1" || got["b4"].Text != "text-b4" {
+		t.Fatalf("partial hit failed: got=%+v err=%v", got, err)
+	}
+	if len(reader.fetchedSHAs) != 1 || reader.fetchedSHAs[0] != "b4" {
+		t.Fatalf("expected only uncached b4 to be fetched, got %v", reader.fetchedSHAs)
+	}
+
+	// Errors and missing blobs fail closed and are not cached.
+	reader.blobs["b5"] = gh.BlobObject{ByteSize: 10, Text: "text-b5", HasText: true}
+	reader.failOnce = true
+	if _, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b5"}); err == nil {
+		t.Fatal("expected first b5 fetch to fail")
+	}
+	if got, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b5"}); err != nil || got["b5"].Text != "text-b5" {
+		t.Fatalf("expected b5 retry after error to succeed, got=%+v err=%v", got, err)
+	}
+	reader.omitSHA = "b6"
+	if _, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{"b6"}); err == nil {
+		t.Fatal("expected omitted blob in batch response to fail closed")
+	}
+	if _, err := cache.GetBlobsBySHA(context.Background(), reader, "o", "r", []string{""}); err == nil {
+		t.Fatal("expected empty blob SHA to fail closed")
+	}
+}

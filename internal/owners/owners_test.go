@@ -1072,4 +1072,106 @@ func TestTreeLookupAnyMember(t *testing.T) {
 			t.Fatalf("expected %d sibling reads (cap), got %d", MaxPeerOwnersFiles, len(r.readPaths))
 		}
 	})
+
+	t.Run("batches sibling reads via BlobBatchReader with early exit, binary skip, truncation fallback, and SHA dedupe", func(t *testing.T) {
+		entries := []gh.TreeEntry{
+			{Path: "OWNERS", Type: "blob", Mode: "100644", SHA: "sha-root"},
+			{Path: "a/OWNERS", Type: "blob", Mode: "100644", SHA: "sha-dup"},
+			{Path: "b/OWNERS", Type: "blob", Mode: "100644", SHA: "sha-dup"}, // identical SHA deduped
+			{Path: "c/OWNERS", Type: "blob", Mode: "100644", SHA: "sha-bin"},
+			{Path: "d/OWNERS", Type: "blob", Mode: "100644", SHA: "sha-trunc"},
+			{Path: "e/OWNERS", Type: "blob", Mode: "100644", SHA: "sha-oversized"},
+		}
+		files := map[string][]byte{
+			"OWNERS":   []byte("approvers:\n  - root\n"),
+			"d/OWNERS": []byte("reviewers:\n  - truncrev\n"),
+		}
+		blobs := map[string]gh.BlobObject{
+			"sha-dup":       {ByteSize: 20, Text: "reviewers:\n  - duprev\n", HasText: true},
+			"sha-bin":       {ByteSize: 8, IsBinary: true, HasText: false},
+			"sha-trunc":     {ByteSize: 600000, IsTruncated: true, Text: "partial", HasText: true},
+			"sha-oversized": {ByteSize: maxOwnersFileBytes + 1, Text: "reviewers:\n  - bigrev\n", HasText: true},
+		}
+		for i := 0; i < gh.MaxGraphQLBlobBatch+10; i++ {
+			p := fmt.Sprintf("z/sub%03d/OWNERS", i)
+			sha := fmt.Sprintf("sha-deep-%03d", i)
+			entries = append(entries, gh.TreeEntry{Path: p, Type: "blob", Mode: "100644", SHA: sha})
+			if i == gh.MaxGraphQLBlobBatch+5 {
+				blobs[sha] = gh.BlobObject{ByteSize: 24, Text: "reviewers:\n  - batch2rev\n", HasText: true}
+			} else {
+				blobs[sha] = gh.BlobObject{ByteSize: 20, Text: "reviewers:\n  - filler\n", HasText: true}
+			}
+		}
+
+		base := &fakeRepoReader{sha: "base1", entries: entries, files: files}
+		br := &fakeBatchRepoReader{fakeRepoReader: base, blobs: blobs}
+		tree, err := LoadFromSHA(context.Background(), br, "o", "r", "base1", []string{"main.go"})
+		if err != nil {
+			t.Fatalf("LoadFromSHA failed: %v", err)
+		}
+
+		// Shallow match in batch 1 stops before fetching batch 2, dedupes sha-dup, and makes 0 GetFileRaw calls.
+		br.readPaths = nil
+		br.batchCalls = 0
+		br.batchSHAs = nil
+		res, err := tree.LookupAnyMember(context.Background(), br, []string{"duprev"})
+		if err != nil || !res.Matched || br.batchCalls != 1 || len(br.readPaths) != 0 {
+			t.Fatalf("expected 1 batch call and 0 GetFileRaw calls for batch-1 hit, res=%+v batchCalls=%d readPaths=%v err=%v", res, br.batchCalls, br.readPaths, err)
+		}
+		if len(br.batchSHAs) != gh.MaxGraphQLBlobBatch-1 {
+			t.Fatalf("expected sha-dup deduplicated in batch 1 (%d SHAs), got %d", gh.MaxGraphQLBlobBatch-1, len(br.batchSHAs))
+		}
+
+		// Truncated blob falls back to GetFileRaw for just d/OWNERS and matches truncrev in batch 1.
+		br.readPaths = nil
+		br.batchCalls = 0
+		res, err = tree.LookupAnyMember(context.Background(), br, []string{"truncrev"})
+		if err != nil || !res.Matched || br.batchCalls != 1 || !slices.Equal(br.readPaths, []string{"d/OWNERS"}) {
+			t.Fatalf("expected truncated blob fallback to GetFileRaw for d/OWNERS, res=%+v batchCalls=%d readPaths=%v err=%v", res, br.batchCalls, br.readPaths, err)
+		}
+
+		// Match in batch 2 uses 2 GraphQL batch calls and skips binary/oversized siblings.
+		br.readPaths = nil
+		br.batchCalls = 0
+		res, err = tree.LookupAnyMember(context.Background(), br, []string{"batch2rev"})
+		if err != nil || !res.Matched || br.batchCalls != 2 {
+			t.Fatalf("expected 2 batch calls for batch-2 match, res=%+v batchCalls=%d err=%v", res, br.batchCalls, err)
+		}
+
+		// Oversized and binary blobs never grant membership.
+		br.batchCalls = 0
+		res, err = tree.LookupAnyMember(context.Background(), br, []string{"bigrev", "outsider"})
+		if err != nil || res.Matched || br.batchCalls != 2 {
+			t.Fatalf("expected oversized/outsider miss across 2 batches, res=%+v batchCalls=%d err=%v", res, br.batchCalls, err)
+		}
+
+		// Batch API error fails closed and propagates.
+		br.batchErr = errors.New("graphql unavailable")
+		if _, err := tree.LookupAnyMember(context.Background(), br, []string{"duprev"}); err == nil {
+			t.Fatal("expected GetBlobsBySHA error to propagate")
+		}
+	})
+}
+
+type fakeBatchRepoReader struct {
+	*fakeRepoReader
+	blobs      map[string]gh.BlobObject
+	batchCalls int
+	batchSHAs  []string
+	batchErr   error
+}
+
+func (r *fakeBatchRepoReader) GetBlobsBySHA(_ context.Context, _, _ string, shas []string) (map[string]gh.BlobObject, error) {
+	r.batchCalls++
+	r.batchSHAs = append(r.batchSHAs, shas...)
+	if r.batchErr != nil {
+		return nil, r.batchErr
+	}
+	out := make(map[string]gh.BlobObject, len(shas))
+	for _, s := range shas {
+		if b, ok := r.blobs[s]; ok {
+			out[s] = b
+		}
+	}
+	return out, nil
 }

@@ -966,6 +966,108 @@ func (c *Client) GetFileRaw(ctx context.Context, owner, repo, ref, filePath stri
 	return data, nil
 }
 
+// BlobObject holds metadata and UTF-8 text returned by GitHub GraphQL for a git blob OID.
+type BlobObject struct {
+	ByteSize    int64
+	IsBinary    bool
+	IsTruncated bool
+	Text        string
+	HasText     bool // true when GraphQL returned a non-null text field
+}
+
+// MaxGraphQLBlobBatch is the maximum number of blob OIDs queried per GraphQL request.
+const MaxGraphQLBlobBatch = 50
+
+// GetBlobsBySHA fetches git blob objects by immutable blob OID via batched GitHub GraphQL queries.
+// Duplicate SHAs are deduplicated. Fails closed on empty SHAs, missing repositories, missing/null objects,
+// negative byte sizes, or non-Blob objects.
+func (c *Client) GetBlobsBySHA(ctx context.Context, owner, repo string, shas []string) (map[string]BlobObject, error) {
+	if len(shas) == 0 {
+		return map[string]BlobObject{}, nil
+	}
+	unique := make([]string, 0, len(shas))
+	seen := make(map[string]struct{}, len(shas))
+	for _, sha := range shas {
+		if sha == "" {
+			return nil, fmt.Errorf("blob sha is empty")
+		}
+		if _, dup := seen[sha]; dup {
+			continue
+		}
+		seen[sha] = struct{}{}
+		unique = append(unique, sha)
+	}
+
+	out := make(map[string]BlobObject, len(unique))
+	for start := 0; start < len(unique); start += MaxGraphQLBlobBatch {
+		end := start + MaxGraphQLBlobBatch
+		if end > len(unique) {
+			end = len(unique)
+		}
+		batch := unique[start:end]
+
+		var q strings.Builder
+		q.WriteString("query($owner: String!, $repo: String!")
+		vars := make(map[string]any, len(batch)+2)
+		vars["owner"] = owner
+		vars["repo"] = repo
+		for i, sha := range batch {
+			name := fmt.Sprintf("b%d", i)
+			fmt.Fprintf(&q, ", $%s: GitObjectID!", name)
+			vars[name] = sha
+		}
+		q.WriteString(") {\n  repository(owner: $owner, name: $repo) {\n")
+		for i := range batch {
+			fmt.Fprintf(&q, "    b%d: object(oid: $b%d) { __typename ... on Blob { byteSize isBinary isTruncated text } }\n", i, i)
+		}
+		q.WriteString("  }\n}")
+
+		var resp struct {
+			Repository map[string]json.RawMessage `json:"repository"`
+		}
+		if err := c.GraphQLQuery(ctx, q.String(), vars, &resp); err != nil {
+			return nil, fmt.Errorf("failed to batch-fetch %d blobs in %s/%s: %w", len(batch), owner, repo, err)
+		}
+		if resp.Repository == nil {
+			return nil, fmt.Errorf("repository %s/%s not found", owner, repo)
+		}
+		for i, sha := range batch {
+			alias := fmt.Sprintf("b%d", i)
+			raw, ok := resp.Repository[alias]
+			if !ok || len(raw) == 0 || string(raw) == "null" {
+				return nil, fmt.Errorf("blob %q not found in %s/%s", sha, owner, repo)
+			}
+			var node struct {
+				TypeName    string  `json:"__typename"`
+				ByteSize    int64   `json:"byteSize"`
+				IsBinary    bool    `json:"isBinary"`
+				IsTruncated bool    `json:"isTruncated"`
+				Text        *string `json:"text"`
+			}
+			if err := json.Unmarshal(raw, &node); err != nil {
+				return nil, fmt.Errorf("failed to decode blob %q in %s/%s: %w", sha, owner, repo, err)
+			}
+			if node.TypeName != "Blob" {
+				return nil, fmt.Errorf("object %q in %s/%s has type %q, expected Blob", sha, owner, repo, node.TypeName)
+			}
+			if node.ByteSize < 0 {
+				return nil, fmt.Errorf("blob %q in %s/%s reported negative byteSize %d", sha, owner, repo, node.ByteSize)
+			}
+			blob := BlobObject{
+				ByteSize:    node.ByteSize,
+				IsBinary:    node.IsBinary,
+				IsTruncated: node.IsTruncated,
+				HasText:     node.Text != nil,
+			}
+			if node.Text != nil {
+				blob.Text = *node.Text
+			}
+			out[sha] = blob
+		}
+	}
+	return out, nil
+}
+
 // GetPullRequest fetches a pull request by number
 func (c *Client) GetPullRequest(ctx context.Context, owner, repo string, number int) (*PullRequest, error) {
 	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), number)

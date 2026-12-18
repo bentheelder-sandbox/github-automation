@@ -17,6 +17,7 @@ package owners
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -43,6 +44,12 @@ type fileCacheKey struct {
 	repo     string
 	ref      string
 	filePath string
+}
+
+type blobCacheKey struct {
+	owner string
+	repo  string
+	sha   string
 }
 
 type flightCall[V any] struct {
@@ -120,23 +127,28 @@ func (fm *flightMap[K, V]) do(ctx context.Context, key K, fn func() (V, error), 
 	return clone(val), nil
 }
 
-// ReadCache memoizes immutable SHA-addressed git tree and raw file reads across
-// concurrent callers using singleflight deduplication.
+// ReadCache memoizes immutable SHA-addressed git tree, raw file, and blob reads
+// across concurrent callers using singleflight deduplication.
 //
-// Precondition: callers must pass immutable commit or tree SHAs for sha, treeSHA,
-// and ref (never mutable branch or tag names). Errors are never cached.
+// Precondition: callers must pass immutable commit, tree, or blob SHAs for sha,
+// treeSHA, and ref (never mutable branch or tag names). Errors are never cached.
 type ReadCache struct {
-	trees  *flightMap[treeCacheKey, cachedTree]
-	nonRec *flightMap[treeCacheKey, cachedTree]
-	files  *flightMap[fileCacheKey, []byte]
+	trees      *flightMap[treeCacheKey, cachedTree]
+	nonRec     *flightMap[treeCacheKey, cachedTree]
+	files      *flightMap[fileCacheKey, []byte]
+	blobMu     sync.Mutex
+	blobValues map[blobCacheKey]gh.BlobObject
+	blobFlight map[blobCacheKey]*flightCall[gh.BlobObject]
 }
 
 // NewReadCache returns an empty thread-safe ReadCache.
 func NewReadCache() *ReadCache {
 	return &ReadCache{
-		trees:  newFlightMap[treeCacheKey, cachedTree](),
-		nonRec: newFlightMap[treeCacheKey, cachedTree](),
-		files:  newFlightMap[fileCacheKey, []byte](),
+		trees:      newFlightMap[treeCacheKey, cachedTree](),
+		nonRec:     newFlightMap[treeCacheKey, cachedTree](),
+		files:      newFlightMap[fileCacheKey, []byte](),
+		blobValues: make(map[blobCacheKey]gh.BlobObject),
+		blobFlight: make(map[blobCacheKey]*flightCall[gh.BlobObject]),
 	}
 }
 
@@ -163,4 +175,114 @@ func (c *ReadCache) GetFileRaw(ctx context.Context, r FileReader, owner, repo, r
 	return c.files.do(ctx, fileCacheKey{owner: owner, repo: repo, ref: ref, filePath: filePath}, func() ([]byte, error) {
 		return r.GetFileRaw(ctx, owner, repo, ref, filePath)
 	}, slices.Clone[[]byte])
+}
+
+// GetBlobsBySHA caches git blob reads keyed by immutable blob SHA across concurrent callers,
+// batching only uncached, non-in-flight SHAs into r.GetBlobsBySHA.
+func (c *ReadCache) GetBlobsBySHA(ctx context.Context, r BlobBatchReader, owner, repo string, shas []string) (map[string]gh.BlobObject, error) {
+	if len(shas) == 0 {
+		return map[string]gh.BlobObject{}, nil
+	}
+	unique := make([]string, 0, len(shas))
+	seen := make(map[string]struct{}, len(shas))
+	for _, sha := range shas {
+		if sha == "" {
+			return nil, fmt.Errorf("blob sha is empty")
+		}
+		if _, dup := seen[sha]; dup {
+			continue
+		}
+		seen[sha] = struct{}{}
+		unique = append(unique, sha)
+	}
+
+	out := make(map[string]gh.BlobObject, len(unique))
+	var (
+		toFetch    []string
+		ownedCalls map[string]*flightCall[gh.BlobObject]
+		waitCalls  map[string]*flightCall[gh.BlobObject]
+	)
+
+	c.blobMu.Lock()
+	for _, sha := range unique {
+		key := blobCacheKey{owner: owner, repo: repo, sha: sha}
+		if blob, ok := c.blobValues[key]; ok {
+			out[sha] = blob
+			continue
+		}
+		if call, ok := c.blobFlight[key]; ok {
+			if waitCalls == nil {
+				waitCalls = make(map[string]*flightCall[gh.BlobObject])
+			}
+			waitCalls[sha] = call
+			continue
+		}
+		call := &flightCall[gh.BlobObject]{done: make(chan struct{})}
+		c.blobFlight[key] = call
+		toFetch = append(toFetch, sha)
+		if ownedCalls == nil {
+			ownedCalls = make(map[string]*flightCall[gh.BlobObject])
+		}
+		ownedCalls[sha] = call
+	}
+	c.blobMu.Unlock()
+
+	if len(toFetch) > 0 {
+		var (
+			fetched   map[string]gh.BlobObject
+			fetchErr  error
+			completed bool
+		)
+		func() {
+			defer func() {
+				c.blobMu.Lock()
+				for _, sha := range toFetch {
+					key := blobCacheKey{owner: owner, repo: repo, sha: sha}
+					call := ownedCalls[sha]
+					delete(c.blobFlight, key)
+					switch {
+					case !completed:
+						call.err = errCacheFlightPanicked
+					case fetchErr != nil:
+						call.err = fetchErr
+					default:
+						blob, ok := fetched[sha]
+						if !ok {
+							call.err = fmt.Errorf("missing blob %q in batch response for %s/%s", sha, owner, repo)
+						} else {
+							call.val = blob
+							c.blobValues[key] = blob
+						}
+					}
+					close(call.done)
+				}
+				c.blobMu.Unlock()
+			}()
+			fetched, fetchErr = r.GetBlobsBySHA(ctx, owner, repo, toFetch)
+			completed = true
+		}()
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		for _, sha := range toFetch {
+			call := ownedCalls[sha]
+			if call.err != nil {
+				return nil, call.err
+			}
+			out[sha] = call.val
+		}
+	}
+
+	for sha, call := range waitCalls {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			out[sha] = call.val
+		}
+	}
+	return out, nil
 }
