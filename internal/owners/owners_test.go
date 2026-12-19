@@ -1112,11 +1112,12 @@ func TestTreeLookupAnyMember(t *testing.T) {
 			p := fmt.Sprintf("z/sub%03d/OWNERS", i)
 			sha := fmt.Sprintf("sha-deep-%03d", i)
 			sz := int64(len(fillerText))
-			if i == gh.MaxGraphQLBlobBatch+2 {
+			switch i {
+			case gh.MaxGraphQLBlobBatch + 2:
 				// Duplicate SHA across chunks should not be batched a second time.
 				sha = "sha-dup"
 				sz = int64(len(dupText))
-			} else if i == gh.MaxGraphQLBlobBatch+5 {
+			case gh.MaxGraphQLBlobBatch + 5:
 				sz = int64(len(batch2Text))
 			}
 			entries = append(entries, gh.TreeEntry{Path: p, Type: "blob", Mode: "100644", SHA: sha, Size: sz})
